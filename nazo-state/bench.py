@@ -9,7 +9,7 @@ import subprocess
 import time
 import traceback
 
-from measure import require, window
+from measure import cpu_groups, require, window
 from suite import CLIENT, ROOT, canonical, digest, order, suite
 
 
@@ -29,7 +29,8 @@ def host(cpus):
                 boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
                 topology={str(i): (cpu/f'cpu{i}/topology/thread_siblings_list').read_text().strip()
                           for i in cpus},
-                quota=Path('/sys/fs/cgroup/cpu.max').read_text().strip(),
+                quota={str(g): (g/'cpu.max').read_text().strip() for g in cpu_groups()
+                       if (g/'cpu.max').is_file()},
                 ram=Path('/proc/meminfo').read_text().splitlines()[0])
 
 
@@ -45,7 +46,7 @@ def freeze(cfg, draft=False):
     machine = host(cpus)
     if not smoke:
         require(len(set(machine['topology'].values())) == len(cpus), 'SMT siblings overlap')
-        require(machine['quota'].split()[0] == 'max', 'CPU quota')
+        require(all(q.split()[0] == 'max' for q in machine['quota'].values()), 'CPU quota')
     require(Path(cfg['disk']).is_absolute() and Path(cfg['disk']).is_dir(), 'absolute data root')
     require(Path(cfg['client']).is_absolute(), 'absolute client path')
     cfg['client_sha256'] = digest(cfg['client'])

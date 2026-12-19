@@ -48,6 +48,7 @@ def extract(folder, meta, case, engine):
     raw = json.loads((folder/'measure.json').read_bytes())
     result = metrics(raw)
     response_bytes(raw, case)
+    require(row['completed'] == result['count'], 'wrong completed count')
     require(row['cpu_ns'] > 0, 'no process CPU')
     samples = [m for t, m in row['samples'] if .1*case['seconds'] <= t <= .95*case['seconds']]
     require(len(samples) >= 2, 'insufficient PSS samples')

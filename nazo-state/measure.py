@@ -18,6 +18,18 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def cpu_groups():
+    root = Path('/sys/fs/cgroup')
+    rel = next(s[3:] for s in Path('/proc/self/cgroup').read_text().splitlines() if s.startswith('0::'))
+    group = (root / rel.lstrip('/')).resolve()
+    require(group.is_relative_to(root) and (group/'cpu.stat').is_file(), 'need cgroup v2 CPU stats')
+    while True:
+        yield group
+        if group == root:
+            break
+        group = group.parent
+
+
 def resp(f):
     line = f.readline()
     require(line.endswith(b'\r\n'), 'truncated RESP')
@@ -35,7 +47,21 @@ def resp(f):
     raise ValueError(f'unexpected server reply {line[:160]!r}')
 
 
+START = 10**12  # fixed-width integer RESP replies throughout the campaign
+
+
 def query(port, rows):
+    total = 0
+
+    def check(actual, expected):
+        nonlocal total
+        if expected is None:
+            require(isinstance(actual, bytes) and actual.isdigit() and len(actual) == 13
+                    and int(actual) >= START, 'invalid counter')
+            total += int(actual) - START
+        else:
+            require(actual == expected, 'verification failed')
+
     with socket.create_connection(('127.0.0.1', port), timeout=30) as sock, sock.makefile('rb') as f:
         buf = bytearray()
         pending = []
@@ -48,13 +74,14 @@ def query(port, rows):
             if len(pending) >= 256 or len(buf) >= 1048576:
                 sock.sendall(buf)
                 for exp in pending:
-                    require(resp(f) == exp, 'pipeline verification failed')
+                    check(resp(f), exp)
                 buf.clear()
                 pending.clear()
         if pending:
             sock.sendall(buf)
             for exp in pending:
-                require(resp(f) == exp, 'verification failed')
+                check(resp(f), exp)
+    return total
 
 
 def records(case, preload):
@@ -62,6 +89,10 @@ def records(case, preload):
     for i in range(1, case['keys']+1):
         key = f'memtier-{i}'
         match case['family']:
+            case 'counter':
+                yield (['SET', key, START], b'OK') if preload else (['GET', key], None)
+            case 'field':
+                yield (['HSET', key, 'f', START], 1) if preload else (['HGET', key, 'f'], None)
             case 'kv':
                 yield (['SET', key, x], b'OK') if preload else (['GET', key], x)
             case 'hash':
@@ -79,9 +110,11 @@ def records(case, preload):
                 raise ValueError('unknown family')
 
 
-def verify(port, case):
+def verify(port, case, count=0):
     query(port, [(['DBSIZE'], case['keys'])])
-    query(port, records(case, False))
+    total = query(port, records(case, False))
+    if case['family'] in ('counter', 'field'):
+        require(total == count, 'acknowledged count does not match stored increments')
 
 
 def metrics(raw):
@@ -109,6 +142,8 @@ def response_bytes(raw, case):
         hits = t['Gets']['Count']
         require(hits+t['Sets']['Count'] == count, 'unclassified operation')
         expected = hits*bulk + (count-hits)*5
+    elif case['family'] in ('counter', 'field'):
+        expected = 16*count
     else:
         expected = count*{'HGET': bulk, 'HSET': 4, 'SISMEMBER': 4, 'ZSCORE': 7,
                           'LINDEX': bulk, 'XRANGE': bulk+28}[case['args'][case['args'].index('--command')+1].split()[0]]
@@ -127,9 +162,8 @@ def memory(pid):
 
 
 def cpu(pid):
-    # Linux process clock includes every live thread and exited thread CPU.
-    return time.clock_gettime_ns(
-        (~pid << 3) | 2)
+    # Linux MAKE_PROCESS_CPUCLOCK(pid, CPUCLOCK_SCHED), including exited threads.
+    return time.clock_gettime_ns((~pid << 3) | 2)
 
 
 def launch(argv, cores, folder, log):
@@ -196,9 +230,10 @@ def window(plan, engine, case, out):
                        '--print-percentiles=50,99,99.9', '--json-out-file='+str(dest), *args]
                 (out/(phase+'.argv')).write_text(json.dumps(cmd))
                 samples = []
-                throttle = Path('/sys/fs/cgroup/cpu.stat')
+                stats = [g/'cpu.stat' for g in cpu_groups() if (g/'cpu.stat').is_file()]
                 def throttled():
-                    return int(dict(line.split() for line in throttle.read_text().splitlines()).get('nr_throttled', 0))
+                    return sum(int(dict(line.split() for line in stat.read_text().splitlines()).get('nr_throttled', 0))
+                               for stat in stats)
                 initial = throttled()
                 with path.open('wb') as trace:
                     t0, start = time.monotonic(), cpu(server.pid)
@@ -226,7 +261,7 @@ def window(plan, engine, case, out):
                 if phase != 'preload':
                     require(duration*.98 <= result['elapsed'] <= duration*1.1+.05, 'wrong test duration')
                 require(plan.get('profile') == 'smoke' or initial == throttled(), 'CPU throttled')
-                return dict(cpu_ns=used, wall=wall, samples=samples)
+                return dict(cpu_ns=used, wall=wall, samples=samples, completed=result['count'])
 
             if case['preload']:
                 run('preload', case['preload'], 900)
@@ -235,12 +270,12 @@ def window(plan, engine, case, out):
             verify(port, case)
             warm = case['args'].copy()
             warm[warm.index('--test-time')+1] = str(plan['warmup'])
-            run('warmup', warm, plan['warmup'])
+            warm_count = run('warmup', warm, plan['warmup'])['completed']
             time.sleep(plan['settle'])
             check_owner(server, port, plan['server_cpus'])
             receipt = run('measure', case['args'], case['seconds'])
             check_owner(server, port, plan['server_cpus'])
-            verify(port, case)
+            verify(port, case, warm_count + receipt['completed'])
             require(server.poll() is None, 'server died')
             return dict(receipt, server=argv, verified=case['keys'])
         finally:

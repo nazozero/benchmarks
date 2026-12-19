@@ -62,6 +62,10 @@ def local(name, family, clients, pipe, size, keys, seconds):
 def suite(profile):
     if profile == 'redis':
         return list(upstream())
+    if profile == 'mutations':
+        return [local(op, family, c, p, 13, 65536, 30)
+                for family, op in [('counter', 'INCR __key__'), ('field', 'HINCRBY __key__ f 1')]
+                for c, p in ((1, 1), (4, 16), (16, 16))]
     if profile not in ('smoke', 'core', 'collections'):
         raise ValueError(profile)
     smoke = profile == 'smoke'
@@ -80,4 +84,7 @@ def suite(profile):
             ('set', 'SISMEMBER __key__ f'), ('zset', 'ZSCORE __key__ f'),
             ('list', 'LINDEX __key__ 0'), ('stream', 'XRANGE __key__ - + COUNT 1')]:
             cases.append(local(command, family, 4, 16, 64, 256 if smoke else 65536, 1 if smoke else 30))
+    if smoke:
+        cases.extend([local('INCR __key__', 'counter', 4, 16, 13, 256, 1),
+                      local('HINCRBY __key__ f 1', 'field', 4, 16, 13, 256, 1)])
     return cases

@@ -5,7 +5,7 @@ Migrated from nazozero/nazo-state at e4eec39f. Keep sibling checkouts named
 Archived receipts describe the original tree only. Do not rank embedded and TCP results together.
 
 This directory is the active, reproducible acceptance interface for the final
-production source in `../src`. It keeps the reviewed measurement paths from F10,
+production source in `../../../nazo-state/crates/nazo-state/src`. It keeps the reviewed measurement paths from F10,
 U9 and the independent CNB experiment, removes their alternative engines, and
 compiles the official competitors with the current production crate. A new
 binary and campaign have new identities. Historical F8/F9 measurements remain

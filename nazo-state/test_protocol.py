@@ -3,6 +3,7 @@ import copy
 import io
 import unittest
 
+from bench import freeze
 from measure import metrics, resp, response_bytes
 from report import decide, score
 from suite import order, suite
@@ -27,7 +28,7 @@ class Protocol(unittest.TestCase):
         self.assertEqual(len(specs), 3)
         self.assertEqual({s['seconds'] for s in specs}, {180})
         self.assertEqual({s['pipeline'] for s in specs}, {1, 10})
-        for profile in ('core', 'collections', 'smoke'):
+        for profile in ('core', 'collections', 'mutations', 'smoke'):
             cases = suite(profile)
             self.assertEqual(len(cases), len({c['name'] for c in cases}))
 
