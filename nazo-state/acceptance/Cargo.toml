@@ -1,0 +1,38 @@
+[package]
+name = "nazo-state-acceptance"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+nazo-state = { path = "../../../nazo-state/crates/nazo-state", features = ["persistence"] }
+kevy-embedded = { version = "=7.0.0", default-features = false, features = ["core", "persist"] }
+hdrhistogram = { version = "=7.6.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+
+[[bin]]
+name = "acceptance-closed"
+path = "closed/main.rs"
+
+[[bin]]
+name = "acceptance-open"
+path = "open/main.rs"
+
+[[bin]]
+name = "acceptance-observer"
+path = "observer/main.rs"
+
+[[bin]]
+name = "acceptance-crash"
+path = "crash/main.rs"
+
+[profile.release]
+debug = 2
+lto = "thin"
+codegen-units = 1
+
+[workspace]

@@ -1,0 +1,8 @@
+{
+  "rust": "1.100.0",
+  "edition": "2024",
+  "nazo": {"source": "../src", "pin": "build receipt binds final production input SHA256s"},
+  "kevy": {"package": "kevy-embedded", "version": "7.0.0", "repository": "https://github.com/goliajp/kevy", "commit": "e756b61f68c90f889757914eed4ebe608e1ea0dd", "crate_sha256": "577732ec11ada98a0ddb3c6d2d27e1cb7b9fb40e5a9648a16a4587ced58fc5a4", "features": ["core", "persist"], "default_features": false, "modifications": "none"},
+  "redis": {"version": "8.12.0", "repository": "https://github.com/redis/redis", "commit": "215f2e33da9dfb2e0783cdd3a7acd29f8f6e9dd2", "build": "make -j4 BUILD_TLS=no", "allocator": "default jemalloc"},
+  "valkey": {"version": "9.2.1", "repository": "https://github.com/valkey-io/valkey", "commit": "d1a551720f5feb1a2ff5b9a7b5e22520ae77eeef", "archive_sha256": "fec5d34ac6f5c7f35cddcaae368734d8a789f1af2f7c29853e790f093d848d71", "build": "make -j4 BUILD_TLS=no", "allocator": "default jemalloc"}
+}

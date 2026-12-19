@@ -1,0 +1,4 @@
+**/target/
+**/__pycache__/
+/nazo-state/runs/
+*.pyc

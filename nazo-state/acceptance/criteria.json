@@ -1,0 +1,12 @@
+{
+  "schema": "acceptance-criteria-v1",
+  "status": "preregistered engineering thresholds; not measured results",
+  "correctness": {"operation_errors": 0, "oracle_errors": 0, "lost_or_duplicated_scheduled_requests": 0, "required": ["native lifetime and transaction suite", "TTL boundary and replay suite", "journal corruption and fault suite", "per-engine acknowledged-write crash recovery"]},
+  "repetitions": {"minimum_independent_processes_per_formal_cell": 5, "observer_blocks": 4, "summary": "within-repetition paired ratios first, then median/range/all repeats; keep adverse observations"},
+  "tail_population": {"minimum_for_p999": 100000, "applies_separately_to": ["aggregate", "read", "write", "each reported window"], "interpretation": "count gate only; neither independence nor an SLO proof"},
+  "regression_review": {"throughput_paired_median_below": 0.95, "cpu_or_rss_or_pss_paired_median_above": 1.05, "any_role_tail_paired_median_above": 1.10, "rule": "a breached bound blocks a no-regression claim; investigate every adverse repetition. Do not optimize without source-level cause"},
+  "significant_superiority_claim": {"throughput_paired_median_at_least": 1.10, "cpu_and_memory_and_tail_paired_medians_at_most": 0.90, "minimum_favorable_repetitions": "4 of 5", "scope": "only the exact fully qualified cell and observer mode. Broad superiority requires every mandatory shared cell and role to qualify; no averaging away a failure"},
+  "resource_gate": {"client_plus_server_same_total_cpu_allowlist": true, "physical_exclusivity": "operator/host receipt required for stable hardware claims", "unknown_quota_ancestors": "report unknown; no causal quota claim", "pmu": "optional for rankings, mandatory for claims about hardware cycles/IPC/cache; event identity/count/coverage required"},
+  "durability_gate": {"matched_common_contract": "successful single-key byte replacement, synchronous stable-storage request before success", "performance_gate": "configured Sync/Always plus effective settings and clean reopen", "crash_gate": "acknowledged prefix/per-key payload must survive owned child SIGKILL; corruption and EIO tests separate", "power_loss": "requires separate device/filesystem certification"},
+  "final_decision": "Codex supplies immutable raw receipts; V assesses correctness/security, evidence qualification and these thresholds. Tools never infer production readiness solely from successful exit codes."
+}

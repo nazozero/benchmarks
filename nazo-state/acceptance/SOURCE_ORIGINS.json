@@ -1,0 +1,85 @@
+{
+  "closed/main.rs": {
+    "sha256": "2a9cb356efd5e9c881f244b02129925b6ad2b85b3618da12bb7ee03308e65b0d",
+    "repository": "https://github.com/nazozero/nazo-state",
+    "source_commit": "219d81f8ed70c094704613286df8cb7bf2f98ca6",
+    "source_commit_publication": "local historical snapshot, not claimed remotely accessible",
+    "path": "research/42-core-architecture-round10/bench/src/main.rs",
+    "derivation": "official-only acceptance derivative; original SHA is provenance, current file hash belongs to final build receipt"
+  },
+  "closed/engines.rs": {
+    "sha256": "380dad6737b3987c0166f73498b91ed20a675c3e010e9a2163635ce91a8eb01f",
+    "repository": "https://github.com/nazozero/nazo-state",
+    "source_commit": "219d81f8ed70c094704613286df8cb7bf2f98ca6",
+    "source_commit_publication": "local historical snapshot, not claimed remotely accessible",
+    "path": "research/42-core-architecture-round10/bench/src/engines.rs",
+    "derivation": "official-only acceptance derivative; original SHA is provenance, current file hash belongs to final build receipt"
+  },
+  "closed/config.rs": {
+    "sha256": "186517b57f0c8e11fed3626bf19e5a83fb38583f5940493fdf11211cb460db6a",
+    "repository": "https://github.com/nazozero/nazo-state",
+    "source_commit": "219d81f8ed70c094704613286df8cb7bf2f98ca6",
+    "source_commit_publication": "local historical snapshot, not claimed remotely accessible",
+    "path": "research/42-core-architecture-round10/bench/src/config.rs",
+    "derivation": "official-only acceptance derivative; original SHA is provenance, current file hash belongs to final build receipt"
+  },
+  "closed/resp.rs": {
+    "sha256": "b2327535505a35f5969e6df00821b1d27d48f4543cb862042c6c1ede36732125",
+    "repository": "https://github.com/nazozero/nazo-state",
+    "source_commit": "219d81f8ed70c094704613286df8cb7bf2f98ca6",
+    "source_commit_publication": "local historical snapshot, not claimed remotely accessible",
+    "path": "research/42-core-architecture-round10/bench/src/resp.rs",
+    "derivation": "official-only acceptance derivative; original SHA is provenance, current file hash belongs to final build receipt"
+  },
+  "closed/resources.rs": {
+    "sha256": "ae7275299d1846bbeb00bbc772f321bfa347a5eda836e0f4089b8ce8c33360ae",
+    "repository": "https://github.com/nazozero/nazo-state",
+    "source_commit": "219d81f8ed70c094704613286df8cb7bf2f98ca6",
+    "source_commit_publication": "local historical snapshot, not claimed remotely accessible",
+    "path": "benchmarks/src/resources.rs",
+    "derivation": "official-only acceptance derivative; original SHA is provenance, current file hash belongs to final build receipt"
+  },
+  "closed/kevy_reference.rs": {
+    "sha256": "26e3b6f22cceead5a19ed4c80d06fa1cb2e2787e3d08746b39c6e47493eb4c2f",
+    "repository": "https://github.com/nazozero/nazo-state",
+    "source_commit": "219d81f8ed70c094704613286df8cb7bf2f98ca6",
+    "source_commit_publication": "local historical snapshot, not claimed remotely accessible",
+    "path": "benchmarks/src/kevy_reference.rs",
+    "derivation": "official-only acceptance derivative; original SHA is provenance, current file hash belongs to final build receipt"
+  },
+  "open/main.rs": {
+    "sha256": "c5b183f2b67b90ef2e961f6edd9babb9493c3a9b9a2076d21723d312b7598753",
+    "repository": "https://github.com/nazozero/nazo-state",
+    "source_commit": "8b6db7ed8535135e0b1b342f76215fc071202954",
+    "path": "research/tail-stability-round9/bench/src/main.rs",
+    "derivation": "official-only acceptance derivative; original SHA is provenance, current file hash belongs to final build receipt"
+  },
+  "open/resp.rs": {
+    "sha256": "a8b102ace83adcd773b4c8cc5a497c38777779d44f48f369a806b9b18a83eec8",
+    "repository": "https://github.com/nazozero/nazo-state",
+    "source_commit": "8b6db7ed8535135e0b1b342f76215fc071202954",
+    "path": "benchmarks/src/resp.rs",
+    "derivation": "official-only acceptance derivative; original SHA is provenance, current file hash belongs to final build receipt"
+  },
+  "observer/main.rs": {
+    "sha256": "58db8b34c9513c2c321b6bf03090cb1e2249d6792c299e10cebbbc262f118bdb",
+    "issue": "https://github.com/nazozero/nazo-state/issues/62#issuecomment-7270178724",
+    "archive_sha256": "2436effc2ac227d57b1cc67a10a9575b43c5209995beb06cc1b9537ca1b1e770",
+    "path": "timing_diag.rs",
+    "derivation": "official-only acceptance derivative; original SHA is provenance, current file hash belongs to final build receipt"
+  },
+  "crash/main.rs": {
+    "repository": "https://github.com/nazozero/nazo-state",
+    "source_commit": "cb6b816923bd6f074599e7eda7afed3dea2df7d5",
+    "path": "research/42-complete-engine-round8/crash/src/main.rs",
+    "sha256": "6649281d960d47a29e56a73befeb45908c2b8cd59ca9ce0af9cb2c8ab41fa414",
+    "derivation": "shared official adapters; per-key full ACK oracle inherited, strengthened with the serial writer ACK_count+1 upper bound and phantom-future negative control"
+  },
+  "crash.py": {
+    "repository": "https://github.com/nazozero/nazo-state",
+    "source_commit": "cb6b816923bd6f074599e7eda7afed3dea2df7d5",
+    "path": "research/42-complete-engine-round8/crash/run.py",
+    "sha256": "3f10a7205ea3480b76ffc662cbebba1cc14a560ca2aa0a86c9ad74784faeb71e",
+    "derivation": "path/source/official-build binding, per-case shared lock, complete ACK drain and explicit functional-only subset; ACK protocol inherited"
+  }
+}

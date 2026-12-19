@@ -1,0 +1,25 @@
+name: Embedded acceptance
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: benchmarks
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: nazozero/nazo-state
+          ref: e4eec39fc7a26b50b28a7426cb71bdc536774bb4
+          path: nazo-state
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+      - working-directory: benchmarks/nazo-state
+        run: |
+          cargo +1.100.0 fmt --manifest-path acceptance/Cargo.toml -- --check
+          cargo +1.100.0 test --manifest-path acceptance/Cargo.toml --locked
+          cargo +1.100.0 clippy --manifest-path acceptance/Cargo.toml --all-targets --locked -- -D warnings
+          python3 -m unittest discover -s acceptance -p 'test_*.py'

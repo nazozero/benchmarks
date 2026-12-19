@@ -1,0 +1,229 @@
+{
+  "schema": "acceptance-functional-validation-v1",
+  "created_utc": "2026-11-30T08:19:17.409783+00:00",
+  "status": "tooling_and_functional_checks_passed; formal_acceptance_pending",
+  "formal_performance_executed": false,
+  "formal_cross_engine_crash_executed": false,
+  "final_build_receipt": {
+    "path_in_archive": "acceptance-build.json",
+    "sha256": "0849f43465103f71716fb39d075d19839641c696e6557fb85895187cf9fc77e3",
+    "source_input_count": 28,
+    "registry_packages_verified": 48,
+    "registry_source_files_verified": 2129,
+    "sources_match_current": true,
+    "binaries": {
+      "acceptance-closed": {
+        "path": "/workspace/scratch/1073b4257a09/build/acceptance/release/acceptance-closed",
+        "sha256": "dcc3e0a86293a22b44346e4772f07b7f0b144bc8f14188ce3ead9f6515f96153"
+      },
+      "acceptance-open": {
+        "path": "/workspace/scratch/1073b4257a09/build/acceptance/release/acceptance-open",
+        "sha256": "9eb2650322a0b55bf11780f1f27ecf4b8fb7c0b5b04679477db9885250fb7731"
+      },
+      "acceptance-observer": {
+        "path": "/workspace/scratch/1073b4257a09/build/acceptance/release/acceptance-observer",
+        "sha256": "0e351b7f47086d43fc7b38822d9cfb0843dc0999f1f76273c8547a337619ce46"
+      },
+      "acceptance-crash": {
+        "path": "/workspace/scratch/1073b4257a09/build/acceptance/release/acceptance-crash",
+        "sha256": "5b7d850e1a9f331c7932fad49969f16b0c17128db07c5ba3d51331cd53387535"
+      }
+    }
+  },
+  "tool_checks": {
+    "rust_unit_tests": {
+      "passed": 19,
+      "failed": 0,
+      "ignored": 3,
+      "ignored_reason": "Three inherited external Valkey semantic entrypoints require disposable explicit endpoints; the four-engine functional smoke is separately recorded.",
+      "log": "acceptance-tool-validation/rust-tests.log"
+    },
+    "python_tests": {
+      "passed": 11,
+      "failed": 0,
+      "log": "acceptance-tool-validation/python-final.log"
+    },
+    "format_check": "passed",
+    "clippy_release_all_targets_deny_warnings": "passed",
+    "commands_and_log_checksums": "acceptance-tool-validation/commands.json"
+  },
+  "functional_campaigns": [
+    {
+      "name": "acceptance-smoke-01",
+      "functional_only": true,
+      "original_identity_document": "acceptance-smoke-01/plan.json",
+      "original_identity_sha256": "1f1e536f3cb393a711ba3c34fb2fc996f21e5b6be3a9edf647c0164a1104463f",
+      "source_differences_from_final_build": {
+        "acceptance/Cargo.toml": {
+          "run": "0f7df11f5144d9723aefb11b62ee0d9a9efb438ee361d2d9b72d8ed12b698289",
+          "final": "858f0a9a4844cee9916a9d781a7526029ff7f595f261b8cf994955df5a2f8888"
+        },
+        "acceptance/accept.py": {
+          "run": "0925995364ba7b67f81af6246afc77d0a1562ab2e0a9cedf2a798d0703fe6b85",
+          "final": "444fbb946eb6e61b6450779986bb1f77f3ff9272e24e4667a5bd5b15b1a0619c"
+        },
+        "acceptance/crash.py": {
+          "run": null,
+          "final": "12af98cdb334ccc7929eed5dd95ab5ba198267a998d57b9bd5b053602414afef"
+        },
+        "acceptance/crash/main.rs": {
+          "run": null,
+          "final": "46977e35f074e98a56556f1ab8db3b62c4ae1b3077f0d1eff535d197f3fe343f"
+        },
+        "acceptance/observer/main.rs": {
+          "run": "7da4e5817aad7f1f3ed1dc88211289828cb148047cb32874ead0e0c89529bb84",
+          "final": "bd04bb71fd2a5bd9d3e23fee97c5a5d79bb72b69e05f066f7c1799eec3067dcf"
+        },
+        "acceptance/test_cleanup.py": {
+          "run": null,
+          "final": "ce39a5a3060e59feb4cf8e364d36dc0c5a043e351291820ce426b120d7803128"
+        },
+        "acceptance/test_verify.py": {
+          "run": "7a386074accbba4d15b30f24617db27b820db7d5299d87329de857e62f6a6f1e",
+          "final": "ebaf67b466ff264e8e3b69dae638f8f8f578e5c8c340464cf2f0457e702d127c"
+        },
+        "acceptance/verify.py": {
+          "run": "7874a388de03800c22c46b7d62b8e5d8d509b75b87993485d9cf0158edfa8c80",
+          "final": "20cfacd6179f76ae1fbd87bf55128bdfc3873308c81afa575799bf8897629dc4"
+        }
+      },
+      "recorded_binary_matches_final": {
+        "acceptance-closed": true,
+        "acceptance-open": true,
+        "acceptance-observer": false
+      },
+      "expected_cases": 41,
+      "recorded_cases": 41,
+      "data_valid": true,
+      "coverage": {
+        "memory": 32,
+        "durable_clean_reopen": 4,
+        "scheduled_response_including_noop": 5
+      },
+      "measurement_rerun": false,
+      "latest_offline_audit": "acceptance-smoke-01/audit-freeze.json",
+      "identity_note": "Historical original tool/source identity is preserved; measured closed/open ELFs equal final ELFs. This is not final performance evidence."
+    },
+    {
+      "name": "acceptance-observer-smoke-01",
+      "functional_only": true,
+      "original_identity_document": "acceptance-observer-smoke-01/plan.json",
+      "original_identity_sha256": "e5319eb30c92ee9a0bff005280c7e3ee36031ed5dd7587813abd59b94d11b04e",
+      "source_differences_from_final_build": {
+        "acceptance/test_verify.py": {
+          "run": "7a386074accbba4d15b30f24617db27b820db7d5299d87329de857e62f6a6f1e",
+          "final": "ebaf67b466ff264e8e3b69dae638f8f8f578e5c8c340464cf2f0457e702d127c"
+        },
+        "acceptance/verify.py": {
+          "run": "70795972c4cf1e0a7d89733eb22bba4f8de57e5b250272eaa430ec91810b4474",
+          "final": "20cfacd6179f76ae1fbd87bf55128bdfc3873308c81afa575799bf8897629dc4"
+        }
+      },
+      "recorded_binary_matches_final": {
+        "acceptance-closed": true,
+        "acceptance-open": true,
+        "acceptance-observer": true,
+        "acceptance-crash": true
+      },
+      "processes": 1,
+      "phases": 8,
+      "operations_per_phase": 16777216,
+      "expected_samples_by_mode": {
+        "none": 0,
+        "clock": 0,
+        "sampled": 1048576,
+        "full": 16777216
+      },
+      "data_valid": true,
+      "latest_offline_audit": "acceptance-observer-smoke-01/audit-freeze.json",
+      "identity_note": "Final ELF executed once; later Python-only offline location/schema/ID checks have new source identities, with no repeated measurement."
+    },
+    {
+      "name": "acceptance-crash-smoke-01",
+      "functional_only": true,
+      "original_identity_document": "acceptance-crash-smoke-01/summary.json",
+      "original_identity_sha256": "f8917d22b41013de7471f8dd032e572ea4ece1cdbbc4b165000f69fb17b0627d",
+      "source_differences_from_final_build": {
+        "acceptance/test_verify.py": {
+          "run": "7a386074accbba4d15b30f24617db27b820db7d5299d87329de857e62f6a6f1e",
+          "final": "ebaf67b466ff264e8e3b69dae638f8f8f578e5c8c340464cf2f0457e702d127c"
+        },
+        "acceptance/verify.py": {
+          "run": "70795972c4cf1e0a7d89733eb22bba4f8de57e5b250272eaa430ec91810b4474",
+          "final": "20cfacd6179f76ae1fbd87bf55128bdfc3873308c81afa575799bf8897629dc4"
+        }
+      },
+      "recorded_binary_matches_final": {
+        "acceptance-closed": true,
+        "acceptance-crash": true,
+        "acceptance-observer": true,
+        "acceptance-open": true
+      },
+      "planned_cases": 1,
+      "passed_cases": 1,
+      "engine": "nazo",
+      "requested_ack_cut": 17,
+      "complete_acknowledgements": 17,
+      "verified": true,
+      "identity_note": "Final helper ELF, upper-bounded per-key recovery oracle; one functional process-crash case does not close the four-engine twelve-case gate."
+    }
+  ],
+  "archive_relocation_verification": [
+    {
+      "campaign": "acceptance-smoke-01",
+      "relocated_raw_files": true,
+      "plan_bytes_unchanged": true,
+      "expected_jobs": 41,
+      "recorded_jobs": 41,
+      "data_valid": true,
+      "smoke_only": true
+    },
+    {
+      "campaign": "acceptance-observer-smoke-01",
+      "relocated_raw_files": true,
+      "plan_bytes_unchanged": true,
+      "expected_jobs": 1,
+      "recorded_jobs": 1,
+      "data_valid": true,
+      "smoke_only": true
+    }
+  ],
+  "evidence": {
+    "archive": "validation/functional-evidence.tar.gz",
+    "sha256": "4b8564549dbb341b5c62213c74900f1c843dfe9a870cc9f6c9427efc9cbf753e",
+    "bytes": 378322,
+    "files": 206,
+    "uncompressed_file_bytes": 3961794,
+    "index": "INDEX.json",
+    "index_sha256": "8e34feb94afbfcc545f8a47a2f8c17269625964ec59d7530aed7eba373742057",
+    "executable_bytes_included": false,
+    "raw_plans_receipts_stdout_stderr_retained": true,
+    "independent_reviews": [
+      "independent-review/acceptance-ack-drain-review.json",
+      "independent-review/acceptance-coverage-review.json",
+      "independent-review/acceptance-negative-review.json",
+      "independent-review/acceptance-open-negative-review.json",
+      "independent-review/acceptance-orphan-cleanup-review.json",
+      "independent-review/acceptance-plan-review.json",
+      "independent-review/dependency-cache-review.json"
+    ],
+    "review_scope": "Independent synthetic controls and owned-child cleanup/ACK drain, not performance. Each retained review keeps its original script identity; the registry-cache review is an earlier superset, and the final build independently verifies its 48 active registry packages."
+  },
+  "pending_gates": [
+    "All preregistered formal performance panels on a qualified independent host",
+    "Four-block observer diagnostic; no universal clock constant or engine cause inferred",
+    "Fresh official Redis/Valkey source builds and receipts for formal campaigns",
+    "Four engines x ACK 17/257/4097 process-crash panel on the candidate target filesystem",
+    "Physical host/core/quota-ancestor resource qualification and filesystem/device evidence",
+    "Role/window P99.9 own-population qualification and all adverse repeats",
+    "Independent Codex execution and V final correctness/security/semantic audit"
+  ],
+  "not_proved": [
+    "Performance superiority or absence of regressions",
+    "Real producer queue end-to-end latency",
+    "Cause of historical external pauses",
+    "Physical power-loss/device-cache durability",
+    "Cross-engine multi-key transaction crash equivalence",
+    "Universal TTL precision equivalence"
+  ]
+}
