@@ -59,7 +59,23 @@ def local(name, family, clients, pipe, size, keys, seconds):
                 pipeline=pipe, args=args, preload=[])
 
 
+COMPACT_WARMUP = 1
+COMPACT_SETTLE = 2
+
+
+def compact():
+    # Keep the same KV command definitions and verification as core.
+    for clients, pipe, size in ((1, 1, 64), (4, 16, 64), (16, 16, 4096)):
+        for op in ('get', 'set', 'mix'):
+            yield local(op, 'kv', clients, pipe, size, min(65536, (64 << 20) // size), 6)
+    yield local('get', 'kv', 4, 16, 524288, 128, 6)
+    yield local('INCR __key__', 'counter', 4, 16, 13, 65536, 6)
+    yield local('HINCRBY __key__ f 1', 'field', 4, 16, 13, 65536, 6)
+
+
 def suite(profile):
+    if profile == 'compact':
+        return list(compact())
     if profile == 'redis':
         return list(upstream())
     if profile == 'mutations':

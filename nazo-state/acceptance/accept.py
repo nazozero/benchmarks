@@ -196,6 +196,16 @@ def check_binding(plan, source_check=True):
             raise RuntimeError(f'changed executable: {info["path"]}')
 
 
+def compact_cases():
+    for workers in (1, 4):
+        for work in ('read', 'changing_write', 'mixed20'):
+            yield work, workers, 64
+    for work in ('miss', 'tx2'):
+        yield work, 4, 64
+    for work in ('read', 'changing_write'):
+        yield work, 4, 4096
+
+
 def rows_for(suite, reps=5):
     rows = []
     def add(rep, engine, work, workers=4, mode='throughput', **extra):
@@ -205,7 +215,13 @@ def rows_for(suite, reps=5):
                          rate=15000, seed=0x42F10000+rep, **extra))
     # One dimension per supplemental panel, with default settings retained.
     for rep in range(1 if suite in ['smoke','observer-smoke'] else reps):
-        if suite in ('core', 'smoke'):
+        if suite == 'compact':
+            for engine in ('nazo', 'kevy'):
+                for work, workers, size in compact_cases():
+                    for phase in ('throughput', 'sampled'):
+                        add(rep, engine, work, workers, phase)
+                        rows[-1].update(payload=size, keys=min(65536, (64 << 20) // size))
+        elif suite in ('core', 'smoke'):
             for e in ENGINES:
                 for work in ('read', 'miss', 'changing_write', 'mixed20', 'mixed50', 'ttl_read', 'churn', 'tx2'):
                     for workers in ((1, 4) if suite == 'core' else (1,)):
@@ -476,7 +492,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='action',required=True)
     b=sub.add_parser('build');b.add_argument('--target-dir',type=Path,required=True);b.add_argument('--offline',action='store_true');b.set_defaults(call=build)
     q=sub.add_parser('plan');q.add_argument('--build',type=Path,required=True);q.add_argument('--output',type=Path,required=True)
-    q.add_argument('--suite',choices=['smoke','core','size','tuning','pipeline','durable','open','observer','observer-smoke'],required=True)
+    q.add_argument('--suite',choices=['compact','smoke','core','size','tuning','pipeline','durable','open','observer','observer-smoke'],required=True)
     q.add_argument('--cpus',required=True);q.add_argument('--redis',type=Path);q.add_argument('--valkey',type=Path)
     q.add_argument('--reference-build',type=Path)
     q.add_argument('--repetitions',type=int,default=5);q.set_defaults(call=plan)

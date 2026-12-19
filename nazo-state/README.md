@@ -55,3 +55,33 @@ python3 -B bench.py report runs/raw runs/report --sha256 "$SHA"
 - `pairs.csv` 一行一个引擎、场景、轮次和位置。ops_s 来自客户端实际完成数与测量时段，P50/P99/P99.9 是 memtier 闭环请求延迟（µs）。服务 CPU 为客户端进程启动至退出期间 Linux 整个服务进程 CPU 差值除以完成数（µs/op），含连接、收尾和同期后台工作。没有把异步写全部后续成本算入 CPU。Pss、Pss_Anon、Pss_File、Rss 为窗口 10%–95% 内约每 200 ms 的采样中位数（MiB）。peak_sampled_mib 为采到的峰值下界。
 - `summary.csv` 按引擎取跨轮绝对中位数。`decisions.csv` 每场景、每指标单独裁决。先配对再比较。获胜者对每个对手均须配对中位倍率优于 1.05 且至少 5/6 轮方向一致，否则 unresolved。AA 绝对对数差中位超过 log(1.05) 标记 noisy。客户端利用率达到 85% 或窗口异常标记 client_or_window。P99 和 P99.9 分别至少需要 1 万和 10 万批次等价样本。该规则是工程门槛，不能解释为统计显著性。分母始终为计划总场景数，披露全部未决项。
 - 任一缺轮、回读不一致、错误、超时、重试、未完成请求、字节不符或收据变化均禁止发布。逐键回读和回复总长度校验无法证明每个中间响应都正确，正式排名还须独立做语义差分和写入生效验证。验证在计时区外。报告不根据速度自动剔除离群值。
+
+## compact 内存短测
+
+分别运行两层并独立发布结果。先用 `python3 budget.py --engines 5` 查看秒数。
+传入实际 TCP 引擎数（不含 AA），将返回的 tcp_rounds 写入配置的 rounds。
+指定更多轮次时加 --rounds 和 --repetitions。预算包含预热和等待，不含编译、进程启动、
+装载、逐键核验和报告时间。记录实际起止时间，超时也保留完整计划和结果。
+
+* TCP 按上文正式对比流程，将 profile 改为 compact、contract 设为 memory。
+  共 12 项，每项预热 1 秒、等待 2 秒、测量 6 秒。GET、同值 SET、50/50
+  分别跑 64 B 1c/P1、64 B 4c/P16、4 KiB 16c/P16，另测 512 KiB GET、
+  INCR 和 HINCRBY（4c/P16）。512 KiB 只有 128 个键。不同尺寸和并发同时变化，
+  不能据此单独推断扩展效率。保留原有审核、AA、轮换与样本门槛。
+* 嵌入式按 acceptance/README.md 构建后执行以下命令。示例核号须替换为实际独占核。
+  仅比较 Nazo-State 与 Kevy。64 B 读、变化写和 80/20 各跑 1、4 线程，
+  再测 4 线程未命中、双键事务和 4 KiB 读、变化写。吞吐与采样分开，每项每阶段
+  预热 1 秒、测量 5 秒，默认 5 轮。
+
+```sh
+python3 acceptance/accept.py plan --suite compact --cpus 0,1,2,3,4 \
+  --build /absolute/new/acceptance-build/acceptance-build.json --output /absolute/new/compact
+python3 acceptance/accept.py run --plan /absolute/new/compact/plan.json
+python3 acceptance/verify.py --plan /absolute/new/compact/plan.json --output /absolute/new/compact/audit.json
+```
+
+五个 TCP 引擎加 AA 时每臂 648 秒，两个嵌入式引擎各 600 秒，串行合计 5088 秒。
+双层单库 1248 秒，控制库另承担一份 AA。四个 TCP 引擎加 AA 需要十轮，
+双层单库已达 1680 秒。30 分钟是目标，不能保证。短测只描述所列负载，
+不覆盖持久化、大集合、长期稳态或全库排名。公开前用独立长窗口复核重要结论，
+同时披露短测和复核结果，未决项不判胜。
