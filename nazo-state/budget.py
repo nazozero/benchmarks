@@ -17,13 +17,18 @@ def budget(engines, rounds=None, repetitions=5):
     order(list(range(arms)), rounds, 0)
     tcp = rounds * sum(c['seconds'] + COMPACT_WARMUP + COMPACT_SETTLE
                        for c in suite('compact'))
-    embedded = sum(r['seconds'] + r['warmup'] for r in rows_for('compact', repetitions)
-                   if r['engine'] == 'nazo')
-    return dict(tcp_rounds=rounds, embedded_repetitions=repetitions,
+    tcp = round(tcp, 3)
+    rows = [r for r in rows_for('compact', repetitions) if r['engine'] == 'nazo']
+    embedded = sum(r['seconds'] + r['warmup'] for r in rows)
+    return dict(embedded_cases=len(rows) // (2 * repetitions),
+                tcp_cases=len(suite('compact')),
+                embedded_processes_per_engine=len(rows),
+                tcp_windows_per_arm=len(suite('compact')) * rounds,
+                tcp_rounds=rounds, embedded_repetitions=repetitions,
                 embedded_per_engine_s=embedded, tcp_per_arm_s=tcp,
                 both_layers_one_engine_s=embedded + tcp,
                 extra_AA_s=tcp, all_serial_s=2 * embedded + arms * tcp,
-                remaining_before_30min_per_dual_engine_s=1800 - embedded - tcp)
+                remaining_before_30min_per_dual_engine_s=round(1800 - embedded - tcp, 3))
 
 
 if __name__ == '__main__':
