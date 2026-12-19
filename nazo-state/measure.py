@@ -1,0 +1,247 @@
+"""Linux, foreground servers only. Never connect to a pre-existing database."""
+import json
+import os
+from pathlib import Path
+import math
+import re
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+
+from suite import digest
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def resp(f):
+    line = f.readline()
+    require(line.endswith(b'\r\n'), 'truncated RESP')
+    tag, value = line[:1], line[1:-2]
+    if tag == b'+':
+        return value
+    if tag == b':':
+        return int(value)
+    if tag == b'$' and int(value) >= 0:
+        data = f.read(int(value)+2)
+        require(data.endswith(b'\r\n'), 'short bulk')
+        return data[:-2]
+    if tag == b'*' and int(value) >= 0:
+        return [resp(f) for _ in range(int(value))]
+    raise ValueError(f'unexpected server reply {line[:160]!r}')
+
+
+def query(port, rows):
+    with socket.create_connection(('127.0.0.1', port), timeout=30) as sock, sock.makefile('rb') as f:
+        buf = bytearray()
+        pending = []
+        for args, expected in rows:
+            buf.extend(b'*%d\r\n' % len(args))
+            for arg in args:
+                arg = str(arg).encode() if not isinstance(arg, bytes) else arg
+                buf.extend(b'$%d\r\n' % len(arg)+arg+b'\r\n')
+            pending.append(expected)
+            if len(pending) >= 256 or len(buf) >= 1048576:
+                sock.sendall(buf)
+                for exp in pending:
+                    require(resp(f) == exp, 'pipeline verification failed')
+                buf.clear()
+                pending.clear()
+        if pending:
+            sock.sendall(buf)
+            for exp in pending:
+                require(resp(f) == exp, 'verification failed')
+
+
+def records(case, preload):
+    x = b'x' * case['size']
+    for i in range(1, case['keys']+1):
+        key = f'memtier-{i}'
+        match case['family']:
+            case 'kv':
+                yield (['SET', key, x], b'OK') if preload else (['GET', key], x)
+            case 'hash':
+                yield (['HSET', key, 'f', x], 1) if preload else (['HGET', key, 'f'], x)
+            case 'set':
+                yield (['SADD', key, 'f'], 1) if preload else (['SISMEMBER', key, 'f'], 1)
+            case 'list':
+                yield (['RPUSH', key, x], 1) if preload else (['LRANGE', key, 0, -1], [x])
+            case 'zset':
+                yield (['ZADD', key, 1, 'f'], 1) if preload else (['ZSCORE', key, 'f'], b'1')
+            case 'stream':
+                yield ((['XADD', key, '1-0', 'f', x], b'1-0') if preload else
+                       (['XRANGE', key, '-', '+'], [[b'1-0', [b'f', x]]]))
+            case _:
+                raise ValueError('unknown family')
+
+
+def verify(port, case):
+    query(port, [(['DBSIZE'], case['keys'])])
+    query(port, records(case, False))
+
+
+def metrics(raw):
+    t = raw['ALL STATS']['Totals']
+    runtime = raw['ALL STATS']['Runtime']
+    require(runtime['Interrupted'] == 'false' and runtime['Unanswered requests'] == 0, 'not drained')
+    require(not any(t.get(k) for k in ('Errors', 'Retry Attempts', 'Retried Ops')), 'retry')
+    for key in ('Connection Errors', 'Misses/sec'):
+        require(t[key] == 0, f'{key}: {t[key]}')
+    pct = {float(k[1:]): v for k, v in t['Percentile Latencies'].items() if k.startswith('p')}
+    count, rate = t['Count'], t['Ops/sec']
+    require(count > 0 and rate > 0, 'empty run')
+    require(sum(row['Count'] for row in t['Time-Serie'].values()) == count, 'inconsistent count')
+    require(0 < pct[50] <= pct[99] <= pct[99.9], 'invalid latency')
+    require(all(math.isfinite(x) for x in (rate, pct[50], pct[99], pct[99.9])), 'nonfinite metrics')
+    return dict(count=count, ops_s=rate, elapsed=count/rate, p50_us=pct[50]*1000,
+                p99_us=pct[99]*1000, p999_us=pct[99.9]*1000)
+
+
+def response_bytes(raw, case):
+    t = raw['ALL STATS']
+    bulk = case['size'] + len(str(case['size'])) + 5
+    count = t['Totals']['Count']
+    if case['family'] == 'kv':
+        hits = t['Gets']['Count']
+        require(hits+t['Sets']['Count'] == count, 'unclassified operation')
+        expected = hits*bulk + (count-hits)*5
+    else:
+        expected = count*{'HGET': bulk, 'HSET': 4, 'SISMEMBER': 4, 'ZSCORE': 7,
+                          'LINDEX': bulk, 'XRANGE': bulk+28}[case['args'][case['args'].index('--command')+1].split()[0]]
+    observed = sum(r['Bytes RX'] for r in t['Totals']['Time-Serie'].values())
+    require(observed == expected, 'wrong aggregate RESP2 response size')
+
+
+def memory(pid):
+    stats = {}
+    for line in Path(f'/proc/{pid}/smaps_rollup').read_text().splitlines():
+        name, _, value = line.partition(':')
+        if name in ('Pss', 'Pss_Anon', 'Pss_File', 'Rss', 'Swap'):
+            stats[name] = int(value.split()[0])
+    require(stats.pop('Swap') == 0 and len(stats) == 4, 'swap or missing smaps')
+    return stats
+
+
+def cpu(pid):
+    # Linux process clock includes every live thread and exited thread CPU.
+    return time.clock_gettime_ns(
+        (~pid << 3) | 2)
+
+
+def launch(argv, cores, folder, log):
+    return subprocess.Popen(argv, cwd=folder, stdout=log, stderr=subprocess.STDOUT,
+                            start_new_session=True, preexec_fn=lambda: os.sched_setaffinity(0, cores),
+                            env={'PATH': '/usr/local/bin:/usr/bin:/bin', 'LC_ALL': 'C',
+                                 'HOME': str(folder), 'TMPDIR': str(folder)})
+
+
+def stop(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+    except ProcessLookupError:
+        proc.wait()
+
+
+def check_owner(server, port, cpus):
+    sockets = {line.split()[9] for line in Path('/proc/net/tcp').read_text().splitlines()[1:]
+               if line.split()[1] == f'0100007F:{port:04X}' and line.split()[3] == '0A'}
+    base = Path('/proc') / str(server.pid)
+    owned = set()
+    for fd in (base/'fd').iterdir():
+        try:
+            owned.add(os.readlink(fd))
+        except FileNotFoundError:
+            continue
+    require(any('socket:['+i+']' in owned for i in sockets), 'foreground loopback listener required')
+    for task in (base/'task').iterdir():
+        try:
+            require(os.sched_getaffinity(int(task.name)) <= set(cpus), 'server escaped CPU budget')
+            require(not (task/'children').read_text().strip(), 'server child outside accounting')
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+
+
+def window(plan, engine, case, out):
+    with tempfile.TemporaryDirectory(dir=plan['disk']) as temp, (out/'server.log').open('wb') as log:
+        folder = Path(temp)
+        with socket.socket() as test:
+            test.bind(('127.0.0.1', 0))
+            port = test.getsockname()[1]
+        argv = [s.replace('{port}', str(port)).replace('{dir}', temp) for s in engine['argv']]
+        server = launch(argv, plan['server_cpus'], folder, log)
+        try:
+            for _ in range(600):
+                require(server.poll() is None, 'server exited during startup')
+                try:
+                    with socket.create_connection(('127.0.0.1', port), timeout=1):
+                        break
+                except OSError:
+                    time.sleep(.05)
+            check_owner(server, port, plan['server_cpus'])
+            require(digest(Path(f'/proc/{server.pid}/exe')) == engine['sha256'], 'wrong executable')
+            query(port, [(['PING'], b'PONG'), (['DBSIZE'], 0)])
+
+            def run(phase, args, duration):
+                dest = out/(phase+'.json')
+                path = out/(phase+'.log')
+                cmd = [plan['client'], '-s', '127.0.0.1', '-p', str(port),
+                       '--print-percentiles=50,99,99.9', '--json-out-file='+str(dest), *args]
+                (out/(phase+'.argv')).write_text(json.dumps(cmd))
+                samples = []
+                throttle = Path('/sys/fs/cgroup/cpu.stat')
+                def throttled():
+                    return int(dict(line.split() for line in throttle.read_text().splitlines()).get('nr_throttled', 0))
+                initial = throttled()
+                with path.open('wb') as trace:
+                    t0, start = time.monotonic(), cpu(server.pid)
+                    proc = launch(cmd, plan['client_cpus'], folder, trace)
+                    try:
+                        while proc.poll() is None:
+                            elapsed = time.monotonic()-t0
+                            require(elapsed < duration+60, 'generator timed out')
+                            if phase == 'measure':
+                                samples.append([elapsed, memory(server.pid)])
+                            try:
+                                proc.wait(timeout=.2)
+                            except subprocess.TimeoutExpired:
+                                pass
+                        used, wall = cpu(server.pid)-start, time.monotonic()-t0
+                        require(proc.returncode == 0, 'generator failed')
+                    finally:
+                        if proc.poll() is None:
+                            stop(proc)
+                require(not re.search(r'error response|failed to|no reply|MISCONF|timeout:|connection refused',
+                                      path.read_text(errors='replace'), re.I), 'client error')
+                raw = json.loads(dest.read_bytes())
+                result = metrics(raw)
+                response_bytes(raw, case)
+                if phase != 'preload':
+                    require(duration*.98 <= result['elapsed'] <= duration*1.1+.05, 'wrong test duration')
+                require(plan.get('profile') == 'smoke' or initial == throttled(), 'CPU throttled')
+                return dict(cpu_ns=used, wall=wall, samples=samples)
+
+            if case['preload']:
+                run('preload', case['preload'], 900)
+            else:
+                query(port, records(case, True))
+            verify(port, case)
+            warm = case['args'].copy()
+            warm[warm.index('--test-time')+1] = str(plan['warmup'])
+            run('warmup', warm, plan['warmup'])
+            time.sleep(plan['settle'])
+            check_owner(server, port, plan['server_cpus'])
+            receipt = run('measure', case['args'], case['seconds'])
+            check_owner(server, port, plan['server_cpus'])
+            verify(port, case)
+            require(server.poll() is None, 'server died')
+            return dict(receipt, server=argv, verified=case['keys'])
+        finally:
+            stop(server)

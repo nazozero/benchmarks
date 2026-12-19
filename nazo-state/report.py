@@ -1,0 +1,113 @@
+"""Recompute the scorecard from receipts. Never discard an inconvenient round."""
+import csv
+import json
+import math
+from statistics import median
+
+from measure import metrics, require, response_bytes
+from suite import digest, order, suite
+
+METRICS = ('ops_s', 'cpu_us', 'p99_us', 'p999_us', 'Pss', 'Pss_Anon', 'Pss_File')
+
+
+def decide(values, control, metric):
+    """Symmetric rule. Small or inconsistent effects are unresolved."""
+    base, repeat = values[control], values['AA']
+    noise = median(abs(math.log(a/b)) for a, b in zip(base, repeat, strict=True))
+    if noise > math.log(1.05):
+        return 'noisy'
+    sign = 1 if metric == 'ops_s' else -1
+    for name, times in values.items():
+        if name == 'AA':
+            continue
+        for other, ref in values.items():
+            if other in (name, 'AA'):
+                continue
+            gains = [sign*math.log(a/b) for a, b in zip(times, ref, strict=True)]
+            if median(gains) <= math.log(1.05) or sum(g > 0 for g in gains)*6 < len(gains)*5:
+                break
+        else:
+            return name
+    return 'unresolved'
+
+
+def table(path, rows):
+    fields = list(dict.fromkeys(k for row in rows for k in row))
+    with path.open('x', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def extract(folder, meta, case, engine):
+    row = json.loads((folder/'receipt.json').read_bytes())
+    require(all(row[k] == v for k, v in meta.items()), 'order mismatch')
+    if 'failure' in row:
+        return {**meta, 'error': row['failure'].strip().splitlines()[-1]}
+    require(row['verified'] == case['keys'], 'missing verification')
+    raw = json.loads((folder/'measure.json').read_bytes())
+    result = metrics(raw)
+    response_bytes(raw, case)
+    require(row['cpu_ns'] > 0, 'no process CPU')
+    samples = [m for t, m in row['samples'] if .1*case['seconds'] <= t <= .95*case['seconds']]
+    require(len(samples) >= 2, 'insufficient PSS samples')
+    mem = {k: median(m[k] for m in samples)/1024 for k in samples[0]}
+    return dict(meta, **result, **mem, peak_sampled_mib=max(m['Pss'] for m in samples)/1024,
+                cpu_us=row['cpu_ns']/result['count']/1000, client_pct=raw['ALL STATS']['CPU']['avg_cpu_utilization_pct'],
+                wall=row['wall'], sha256=engine['sha256'], error='')
+
+
+def score(rows, plan, case, metric):
+    if any(r['error'] for r in rows):
+        return 'failed'
+    if plan['profile'] == 'smoke':
+        return 'smoke'
+    if any(r['client_pct'] >= 85 or r['wall'] > case['seconds']*1.06 or
+           r['elapsed'] < .98*case['seconds'] for r in rows):
+        return 'client_or_window'
+    # Even if pipeline responses are correlated, require enough whole batches.
+    minimum = {'p999_us': 100000, 'p99_us': 10000}.get(metric, 1)
+    if any(r['count'] < minimum*case['pipeline'] or r[metric] <= 0 for r in rows):
+        return 'insufficient'
+    values = {name: [r[metric] for r in rows if r['arm'] == name]
+              for name in [*plan['engines'], 'AA']}
+    return decide(values, plan['control'], metric)
+
+
+def report(root, checksum, output):
+    from bench import inventory, source, windows
+    plan = json.loads((root/'plan.json').read_bytes())
+    require(digest(root/'plan.json') == checksum, 'not the preregistered plan')
+    require(plan['source'] == source(), 'use original tool revision')
+    require(json.loads((root/'SHA256.json').read_bytes()) == inventory(root), 'edited receipts')
+    require(plan['cases'] == suite(plan['profile']), 'workload changed')
+    if plan['profile'] != 'smoke':
+        require(plan['review']['engines'] == plan['engines'] and
+                plan['review']['contract'] == plan['contract'], 'review mismatch')
+    groups = {case['name']: [] for case in plan['cases']}
+    results, summary, decisions = [], [], []
+    for ident, case, arm, meta in windows(plan):
+        r = extract(root/ident, meta, case, plan['engines'][arm])
+        groups[meta['case']].append(r)
+        results.append(r)
+    for case in plan['cases']:
+        name = case['name']
+        rows = groups[name]
+        scheduled = order([*plan['engines'], 'AA'], plan['rounds'], [plan['seed'], name])
+        require(plan['schedule'][name] == (scheduled[:1] if plan['profile'] == 'smoke' else scheduled),
+                'incomplete schedule')
+        decisions.append(dict(case=name, **{k: score(rows, plan, case, k) for k in METRICS}))
+        for arm in [*plan['engines'], 'AA']:
+            subset = [r for r in rows if r['arm'] == arm]
+            if any(r['error'] for r in subset):
+                continue
+            summary.append(dict(case=name, arm=arm, **{k: median(r[k] for r in subset)
+                                                        for k in METRICS}))
+    output.mkdir(parents=True, exist_ok=False)
+    table(output/'pairs.csv', results)
+    table(output/'summary.csv', summary)
+    table(output/'decisions.csv', decisions)
+    for metric in METRICS:
+        print(metric, 'planned', len(groups),
+              {v: sum(d[metric] == v for d in decisions) for v in sorted({d[metric] for d in decisions})})
+    require(not any(row['error'] for row in results), 'incomplete campaign: no publication')

@@ -1,0 +1,9 @@
+{
+  "profile": "smoke", "contract": "memory", "control": "Redis",
+  "client": "/usr/local/bin/memtier_benchmark", "disk": "/tmp",
+  "client_cpus": [2,3,4,5], "server_cpus": [0,1], "rounds": 6, "seed": 7331,
+  "engines": {
+    "Redis": {"version": "local test", "argv": ["/usr/bin/redis-server","--bind","127.0.0.1","--port","{port}","--save","","--appendonly","no"]},
+    "Valkey": {"version": "local test", "argv": ["/usr/bin/valkey-server","--bind","127.0.0.1","--port","{port}","--save","","--appendonly","no"]}
+  }
+}

@@ -1,0 +1,53 @@
+name: RESP protocol
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: redis/memtier_benchmark
+          ref: 609d7a188b806ff00ac3472c7f8f486e74c72d00
+          path: memtier
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: nazozero/nazo-state
+          ref: e4eec39fc7a26b50b28a7426cb71bdc536774bb4
+          path: database
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y redis-server python3-yaml autoconf automake libevent-dev pkg-config zlib1g-dev libssl-dev libboost-dev libboost-system-dev cmake flex
+          cd memtier
+          autoreconf -ivf
+          ./configure
+          make -j2
+          sudo make install
+      - working-directory: database
+        run: cargo build --locked -p nazo-state-server --bin nazo-state-server
+      - working-directory: nazo-state
+        run: |
+          /usr/bin/python3 -B -m unittest -v
+          /usr/bin/python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          c = json.load(open('smoke.json'))
+          cpus = sorted(os.sched_getaffinity(0))
+          c.update(client_cpus=cpus[:1], server_cpus=cpus[1:2])
+          del c['engines']['Valkey']
+          exe = str(Path('../database/target/debug/nazo-state-server').resolve())
+          c['engines']['Nazo'] = dict(version='CI-debug', argv=[exe, '127.0.0.1:{port}', '64'])
+          Path('/tmp/test.json').write_text(json.dumps(c))
+          PY
+          SHA=$(/usr/bin/python3 -B bench.py freeze /tmp/test.json /tmp/plan.json)
+          /usr/bin/python3 -B bench.py run /tmp/plan.json /tmp/raw --sha256 "$SHA"
+          /usr/bin/python3 -B bench.py report /tmp/raw /tmp/report --sha256 "$SHA"
+          echo tampered >> /tmp/raw/001-000-00/measure.json
+          if /usr/bin/python3 -B bench.py report /tmp/raw /tmp/bad --sha256 "$SHA"; then exit 1; fi
