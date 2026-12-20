@@ -139,3 +139,89 @@ class SuiteTests(unittest.TestCase):
                 (n.work / (f + ".aof")).write_bytes(b"test")
             with self.assertRaises(Unverified):
                 log_file(n)
+
+    def test_public_scope(self):
+        from types import SimpleNamespace
+
+        from .visibility import selected_case, visible
+
+        o = SimpleNamespace(only=[], include_internal=False, profile={"internal_commands": ["EXAMPLE"]})
+        for cmd in ("_FT.DEBUG|HELP", "SYNC", "RESTORE-ASKING", "XSETID", "EXAMPLE|SUB"):
+            self.assertFalse(visible(o, cmd))
+        for cmd in ("SCRIPT|DEBUG", "JSON.DEBUG", "CLUSTER|NODES", "XADD"):
+            self.assertTrue(visible(o, cmd))
+        self.assertFalse(selected_case(o, "replication.sync", CASES["replication.sync"][1]))
+        o.include_internal = True
+        self.assertTrue(visible(o, "_FT.DEBUG|HELP"))
+
+    def test_reject_malformed_frames(self):
+        for raw in (
+            b":1_0\r\n",
+            b": 1\r\n",
+            b":9223372036854775808\r\n",
+            b"$+1\r\nx\r\n",
+            b"+ok\rx\r\n",
+            b",1_0\r\n",
+            b"=3\r\ntxt\r\n",
+            b"%2\r\n+k\r\n:1\r\n+k\r\n:2\r\n",
+        ):
+            with self.assertRaises(ValueError):
+                read(io.BytesIO(raw))
+
+    def test_mutated_reply(self):
+        from types import SimpleNamespace
+
+        from .oracles import exchange
+        from .wire import eq
+
+        c = SimpleNamespace(send=lambda *a: None, log=lambda *a: None, f=io.BytesIO(b"$2\r\nOK\r\n"))
+        with self.assertRaises(AssertionError):
+            exchange(c, ("SET", "x", "1"), b"+OK\r\n")
+        with self.assertRaises(AssertionError):
+            eq({b"n": True}, {b"n": 1})
+
+    def test_report_data_is_inert(self):
+        from tempfile import TemporaryDirectory
+
+        from .tables import render
+
+        with TemporaryDirectory() as d:
+            path = Path(d) / "report.html"
+            render(
+                path,
+                [
+                    (
+                        "Native API",
+                        ["case", "status", "reason"],
+                        [["test", "FAIL", "</script><script>bad()"]],
+                    )
+                ],
+            )
+            self.assertNotIn("</script><script>bad()", path.read_text())
+
+    def test_public_catalog_reachable(self):
+        from .visibility import internal
+
+        public = set.union(*(v[1] for v in CASES.values() if not any(internal(c) for c in v[1])))
+        targets = set.union(*(v[1] for v in CASES.values()))
+        self.assertFalse({c for c in targets - public if not internal(c)})
+
+    def test_external_results_not_native(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+
+        from .tables import report
+
+        with TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "plan.json").write_text('{"binary_sha256":"dummy"}')
+            opts = SimpleNamespace(
+                out=out,
+                profile={"sentinel": {"external": True}},
+                include_internal=False,
+                only=[],
+                label="test",
+            )
+            rows = [["SENTINEL|MASTER", False, "PASS", 1, 1, 1, ""]]
+            report(opts, [], rows)
+            self.assertEqual(rows[0][2], "EXTERNAL")

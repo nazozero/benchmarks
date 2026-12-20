@@ -20,6 +20,7 @@ def configure(options, cases):
         "not_applicable",
         "commands",
         "scenarios",
+        "internal_commands",
         "launch",
         "cluster",
         "sentinel",
@@ -35,7 +36,7 @@ def configure(options, cases):
     if not all(k and k == k.upper() and type(v) is bool for k, v in expected.items()):
         raise ValueError("commands map uppercase names to booleans")
     for name, steps in spec.get("scenarios", {}).items():
-        add_scenario(cases, name, steps)
+        add_scenario(cases, name, steps, spec.get("internal_commands", []))
     sentinel = spec.get("sentinel") or {}
     if sentinel.get("external"):
         options.sentinel_bin = options.sentinel_bin or sentinel.get("executable")
@@ -111,6 +112,10 @@ def validate(spec):
             raise ValueError("expected argument vector")
 
     args(spec.get("launch", []))
+    args(spec.get("internal_commands", []))
+    for cmd in spec.get("internal_commands", []):
+        if not cmd or cmd.upper() != cmd:
+            raise ValueError("internal_commands requires uppercase command names")
     for role in ("cluster", "sentinel"):
         cfg = spec.get(role)
         if cfg is None or cfg is False:
@@ -186,7 +191,7 @@ def validate(spec):
         raise ValueError("invalid truncation length")
 
 
-def add_scenario(cases, name, steps):
+def add_scenario(cases, name, steps, extra=()):
     """A profile may add assertions, never replace a built-in oracle."""
     import re
 
@@ -205,6 +210,12 @@ def add_scenario(cases, name, steps):
         if not isinstance(args[0], str) or not args[0] or " " in args[0]:
             raise ValueError("invalid command")
         targets.add(args[0].upper())
+        if len(args) > 1:
+            from .visibility import internal
+
+            sub = f"{args[0]}|{args[1]}".upper()
+            if internal(sub, extra):
+                targets.add(sub)
         if "error" in step and (not isinstance(step["error"], str) or not step["error"]):
             raise ValueError("nonempty exact error required")
 

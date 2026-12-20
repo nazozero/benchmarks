@@ -1,7 +1,7 @@
 """One result per contract. Keep errors, exclusions and missing evidence visible."""
 
 import csv
-import html
+import json
 from pathlib import Path
 
 
@@ -12,27 +12,11 @@ def write_csv(path, head, rows):
         w.writerows(rows)
 
 
-def render(path, sections):
-    with Path(path).open("w") as f:
-        f.write("""<!doctype html><meta charset=utf-8><title>RESP verification</title>
-<style>body{font:14px system-ui;color:#19324a;margin:3%}table{border-collapse:collapse;width:100%}
-td,th{padding:6px;text-align:left;border-bottom:1px solid #dae1e8;overflow-wrap:anywhere}
-th{position:sticky;top:0;background:#18354c;color:white}tr:nth-child(even){background:#f5f8fa}
-td[data-s=PASS]{color:#057348}td[data-s=FAIL],td[data-s=ERROR]{color:#ba1837;font-weight:bold}
-tr:hover{background:#e2eff8}</style><h1>RESP verification</h1>""")
-        for title, head, rows in sections:
-            f.write("<h2>" + html.escape(title) + "</h2><table><thead><tr>")
-            for h in head:
-                f.write("<th>" + html.escape(h) + "</th>")
-            f.write("</tr></thead><tbody>")
-            for row in rows:
-                f.write("<tr>")
-                for cell in row:
-                    value = html.escape(str(cell))
-                    attr = value if value in ("PASS", "FAIL", "ERROR") else ""
-                    f.write(f'<td data-s="{attr}">{value}</td>')
-                f.write("</tr>")
-            f.write("</tbody></table>")
+def render(path, sections, meta=None):
+    template = Path(__file__).with_name("report.html").read_text(encoding="utf8")
+    data = json.dumps(dict(sections=sections, meta=meta or {}), ensure_ascii=True, allow_nan=False)
+    # No server-provided text is interpreted as HTML, including script end tags.
+    Path(path).write_text(template.replace("@@DATA@@", data.replace("<", r"\u003c")), encoding="utf8")
 
 
 def report(options, results, rows):
@@ -47,7 +31,7 @@ def report(options, results, rows):
             " ".join(r["targets"]),
             " ".join(r["exercised"]),
             "external Sentinel" if external and r["name"].startswith("sentinel.") else "",
-            str(r["value"]) if isinstance(r.get("value"), dict) else "",
+            json.dumps(r["value"], ensure_ascii=False) if isinstance(r.get("value"), dict) else "",
         ]
         for r in results
     ]
@@ -72,9 +56,20 @@ def report(options, results, rows):
             observed = "available despite profile"
         if row[2] == "UNSUPPORTED" and (claim is True or row[1] is True):
             observed = "declared but unavailable"
+        if external and (cmd == "SENTINEL" or cmd.startswith("SENTINEL|")):
+            observed = "external Sentinel"
+            if row[2] == "PASS":
+                row[2] = "EXTERNAL"
         row.extend([claim, observed])
     write_csv(options.out / "coverage.csv", columns, rows)
     render(
         options.out / "report.html",
         [(options.label + " / cases", head, data), ("Commands", columns, rows)],
+        dict(
+            label=options.label,
+            internal=options.include_internal,
+            only=options.only,
+            external=bool(external),
+            sha=json.loads((options.out / "plan.json").read_text())["binary_sha256"],
+        ),
     )

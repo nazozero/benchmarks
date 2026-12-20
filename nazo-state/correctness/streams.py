@@ -221,11 +221,16 @@ def groups(t):
         pending(c, [], g)
 
 
-@case("stream.metadata", "XGROUP|HELP XINFO|HELP XSETID XADD")
+@case("stream.metadata", "XGROUP|HELP XINFO|HELP")
 def metadata(t):
     c = t.db
     for cmd, word in [("XGROUP", b"CREATE"), ("XINFO", b"STREAM")]:
         eq(any(word in line.upper() for line in c(cmd, "HELP")), True)
+
+
+@case("stream.set-id", "XSETID XADD")
+def set_id(t):
+    c = t.db
     append(c, 1)
     c.check("XSETID s 7-0", b"OK")
     c.error("XADD s 6-0 f v", "ERR")

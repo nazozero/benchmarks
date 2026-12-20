@@ -16,6 +16,8 @@ def persistence(runs):
 
 def compare(folders, out):
     plans = [verify(f) for f in folders]
+    if len({p.get("include_internal", True) for p in plans}) > 1:
+        raise ValueError("do not mix public and internal reports")
     names = [p["label"] for p in plans]
     if len(set(names)) != len(names):
         raise ValueError("use --label for distinct column names")
@@ -65,7 +67,15 @@ def compare(folders, out):
             rows.append([k, *[c.get("status", "NOT RUN") for c in cells], " · ".join(notes)])
         write_csv(out / (table + ".csv"), head, rows)
         sections.append((table.title(), head, rows))
-    render(out / "report.html", sections)
+    render(
+        out / "report.html",
+        sections,
+        dict(
+            internal=plans[0].get("include_internal", True),
+            only=[p["label"] for p in plans if p.get("only")],
+            external=any(p.get("sentinel_bin") for p in plans),
+        ),
+    )
 
 
 if __name__ == "__main__":

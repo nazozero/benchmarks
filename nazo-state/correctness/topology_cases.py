@@ -340,7 +340,7 @@ def registry(t):
 
 @labcase(
     "sentinel.diagnostics",
-    "SENTINEL|DEBUG SENTINEL|CONFIG SENTINEL|SIMULATE-FAILURE SENTINEL|PENDING-SCRIPTS SENTINEL|IS-MASTER-DOWN-BY-ADDR SENTINEL|INFO-CACHE",
+    "SENTINEL|DEBUG SENTINEL|CONFIG SENTINEL|SIMULATE-FAILURE SENTINEL|PENDING-SCRIPTS SENTINEL|INFO-CACHE",
 )
 def diagnostics(t):
     a = t.node("a")
@@ -349,8 +349,14 @@ def diagnostics(t):
     eq(bool(c("SENTINEL", "CONFIG", "GET", "*")), True)
     eq(b"crash-after-election" in c("SENTINEL", "SIMULATE-FAILURE", "help"), True)
     c.check("SENTINEL PENDING-SCRIPTS", [])
-    eq(c("SENTINEL", "IS-MASTER-DOWN-BY-ADDR", "127.0.0.1", a.port, 0, "*")[0], 0)
     eventually(lambda: len(c("SENTINEL", "INFO-CACHE", "test")) >= 2, 10)
+
+
+@labcase("sentinel.vote", "SENTINEL|IS-MASTER-DOWN-BY-ADDR")
+def vote(t):
+    a = t.node("a")
+    c = monitor(t, a).db
+    eq(c("SENTINEL", "IS-MASTER-DOWN-BY-ADDR", "127.0.0.1", a.port, 0, "*")[0], 0)
 
 
 def promote(automatic):

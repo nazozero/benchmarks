@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 import socket
 import threading
 import time
@@ -39,32 +40,53 @@ def read(f, depth=0):
     if not line.endswith(b"\r\n") or len(line) > 65536:
         raise ValueError("invalid RESP line")
     tag, v = line[:1], line[1:-2]
+    if b"\r" in v or b"\n" in v:
+        raise ValueError("embedded line separator")
     if tag == b"+":
         return Simple(v)
     if tag == b"-":
         return ReplyError(v.decode(errors="replace"))
     if tag in (b":", b"("):
-        return int(v)
+        if not re.fullmatch(rb"[+-]?[0-9]+", v):
+            raise ValueError("invalid integer")
+        number = int(v)
+        if tag == b":" and not -(1 << 63) <= number < (1 << 63):
+            raise ValueError("integer outside signed 64-bit range")
+        return number
     if tag == b",":
+        if v not in (b"inf", b"-inf", b"nan") and not re.fullmatch(
+            rb"[+-]?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?", v
+        ):
+            raise ValueError("invalid double")
         return float(v)
     if tag == b"#" and v in (b"t", b"f"):
         return v == b"t"
     if tag == b"_" and not v:
         return None
-    n = int(v)
-    if n == -1 and tag in (b"$", b"*"):
+    if v == b"-1" and tag in (b"$", b"*"):
         return None
+    if not re.fullmatch(rb"[0-9]+", v):
+        raise ValueError("invalid RESP length")
+    n = int(v)
     if not 0 <= n <= 67108864:
         raise ValueError("invalid length")
     if tag in (b"$", b"!", b"="):
         data = f.read(n)
         if len(data) != n or f.read(2) != b"\r\n":
             raise ValueError("truncated bulk")
+        if tag == b"=" and data[3:4] != b":":
+            raise ValueError("invalid verbatim prefix")
         return ReplyError(data.decode(errors="replace")) if tag == b"!" else data
     if n > 1000000:
         raise ValueError("oversized aggregate")
     if tag == b"%":
-        return {read(f, depth + 1): read(f, depth + 1) for _ in range(n)}
+        result = {}
+        for _ in range(n):
+            key = read(f, depth + 1)
+            if key in result:
+                raise ValueError("duplicate map key")
+            result[key] = read(f, depth + 1)
+        return result
     if tag in (b"*", b"~", b">"):
         items = [read(f, depth + 1) for _ in range(n)]
         return Push(items) if tag == b">" else items
@@ -85,11 +107,23 @@ def printable(v):
 
 
 def eq(actual, expected):
-    if isinstance(expected, list) and isinstance(actual, list) and len(expected) == len(actual):
+    if isinstance(expected, Push) and not isinstance(actual, Push):
+        raise AssertionError("expected RESP3 push")
+    if isinstance(expected, dict) and isinstance(actual, dict) and actual.keys() == expected.keys():
+        for key, want in expected.items():
+            eq(actual[key], want)
+        return actual
+    if (
+        isinstance(expected, (list, tuple))
+        and isinstance(actual, type(expected))
+        and len(expected) == len(actual)
+    ):
         for item, want in zip(actual, expected):
             eq(item, want)
         return actual
-    if actual != expected or (type(expected) in (bool, int) and type(actual) is not type(expected)):
+    if actual != expected or (
+        type(expected) in (bool, int, float, Simple, Push) and type(actual) is not type(expected)
+    ):
         raise AssertionError(f"expected {repr(expected)[:500]}, got {repr(actual)[:500]}")
     return actual
 
@@ -131,7 +165,10 @@ class Client:
         self.sock.sendall(pack(args))
 
     def recv(self):
-        value = read(self.f)
+        try:
+            value = read(self.f)
+        except ValueError as exc:
+            raise AssertionError(f"invalid or unsupported RESP reply: {exc}") from exc
         self.log("recv", value)
         if isinstance(value, ReplyError):
             if hasattr(self, "request"):

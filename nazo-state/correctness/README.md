@@ -6,6 +6,48 @@
 每个用例启动新进程，检查回环监听端口归属，多节点用例启动多个隔离实例，单独记录日志和连接事件，最后清理进程组。
 测试机应独立，正确性与性能分开执行。无总时限，默认单次 IO 5 秒、单用例 480 秒。
 
+## 公开范围与依据
+
+默认只运行公开范围的用例。测试结束时，单库、嵌入式、跨库对照各自自动生成独立的
+`report.html`。浏览器本地打开，无需服务器或网络；可按状态、分组、命令和差异筛选，
+点击行查看完整原因或实测值。维护时请保留同目录的 HTML 模板。CSV 和 JSON 作为原始证据。
+
+[visibility.py](visibility.py) 使用 Redis 8.12.0 [命令元数据](https://github.com/redis/redis/tree/8.12.0/src/commands)
+中 SYSCMD、内部标志及明确的 internal command 描述，另排除下划线私有命名空间、BF.DEBUG、
+CF.DEBUG 和 Sentinel 节点投票接口。第三方可在配置中追加 internal_commands 数组，以大写命令名
+或 PARENT|CHILD 表示。服务端 COMMAND 返回的原始日志保留完整内容，主动请求和展示清单独立过滤。
+文档公开的诊断、管理、已弃用及可选命令继续列出，包括 SCRIPT DEBUG、JSON.DEBUG、SENTINEL DEBUG。
+若用例包含私有目标，默认跳过整项。已将公共断言与内部断言分开注册。
+
+测试人员可单独运行以下命令。内部范围与公开范围的报告禁止混合对比。
+
+```sh
+python3 -B -m correctness --include-internal --only search.internal-availability \
+  --out runs/private --engine nazo -- /opt/nazo-state-server '127.0.0.1:{port}' 64
+```
+
+### 参考实现复核
+
+准备可信、已编译的 Redis 8.12.0 独立源码目录。下面第一条检查命令清单增删、内部分类与空 PEL
+回复定义。第二条还需要 Tcl，执行上游自身的三个测试单元，采用回环 TCP 并禁用 Unix socket。
+只在可丢弃的独立目录内运行。输出保存命令定义摘要、测试与程序哈希、运行参数、日志及完成标志。
+
+```sh
+python3 -B -m correctness.reference /opt/redis-8.12.0 --out runs/metadata
+python3 -B -m correctness.reference /opt/redis-8.12.0 --out runs/reference --run-upstream
+```
+
+| 验证项 | 依据与判定 |
+| --- | --- |
+| RESP | [协议规范](https://redis.io/docs/latest/develop/reference/protocol-spec/) 。protocol.resp2-exact 和 protocol.resp3-exact 逐字节比较二进制、空值、空串、数组、整数及状态回复；其他用例以逻辑值为主 |
+| Stream | [XPENDING 结构](https://github.com/redis/redis/blob/8.12.0/src/commands/xpending.json) 与 [消费组用例](https://github.com/redis/redis/blob/8.12.0/tests/unit/type/stream-cgroups.tcl) 。分开检查空列表摘要、重复确认、跨组隔离、非法 COUNT 后的归属及投递次数 |
+| 订阅 | [投递语义](https://redis.io/docs/latest/develop/pubsub/) 和 [上游用例](https://github.com/redis/redis/blob/8.12.0/tests/unit/pubsub.tcl) 。退订确认后发布消息，再用同一连接 PING 检查有无残留推送 |
+| 同步 | [WAITAOF](https://redis.io/docs/latest/commands/waitaof/) 与 [上游用例](https://github.com/redis/redis/blob/8.12.0/tests/unit/wait.tcl) 。普通写入回复、显式同步结果与重启读回独立观察 |
+
+参考测试只证明指定的 Redis 参考环境运行了这些测试。其他引擎仅对本套件实际发出的请求负责。
+公开时附版本、启动参数、筛选条件及逐项证据。不要按命令数给不同扩展集合的服务排名。
+尚无穷举选项的证明、跨主机网络分区测试、长期随机历史证明或真实掉电证明。
+
 ## 执行与复核
 
 ```sh
@@ -38,6 +80,7 @@ python3 -B -m correctness.compare --out runs/comparison runs/nazo runs/redis run
 | REJECTED | 服务端拒绝请求，可能涉及配置、权限或前置条件 |
 | N/A | 架构不适用或配置明确排除，原因随表保留 |
 | UNVERIFIED | 缺少适配器、不可观察或只能确认内部操作受限 |
+| EXTERNAL | 外部 Sentinel 给出通过结果，不能归为被测数据库的原生指令 |
 | ERROR | 运行异常，例如超时、连接中断或启动失败 |
 | UNTESTED / NOT RUN | 尚无目标发送记录，或此次未选中 |
 
@@ -157,7 +200,7 @@ for path in Path(sys.argv[1]).glob('*.json'):
         prefix = spec['container']+'|' if 'container' in spec else ''
         names.add((prefix+name).upper())
 assert 'XGROUP|CREATE' in names
-Path('correctness/catalog.txt').write_text(''.join(x+'\\n' for x in sorted(names)))
+Path('correctness/catalog.txt').write_text(''.join(x+'\n' for x in sorted(names)))
 PY
 ```
 
@@ -170,21 +213,8 @@ PARTIAL 表示仅部分通过，REVIEW 需追溯失败用例，UNTESTED 包括�
 
 gaps.txt 固定上一版 Nazo-State 报告中 302 个 UNTESTED 名称。单元测试检查每项均有注册目标。
 注册、已发送、验证通过分别统计。父命令、子命令分别计数。部分命令仅检查错误边界或帮助，
-PASS 不表示验证了所有选项。原生 Search 的 70 个内部调试入口分别核对禁用与本地启用时
-的拒绝原因，仍归入 REVIEW。其他引擎没有原生 Search 时不尝试这些内部操作。
-可以从完整报告提取固定清单的统计。
-
-```sh
-python3 - runs/nazo/coverage.csv <<'PY'
-from collections import Counter
-from pathlib import Path
-import csv, sys
-gaps = set(Path("correctness/gaps.txt").read_text().split())
-with open(sys.argv[1]) as f:
-    rows = {r["command"]: r["status"] for r in csv.DictReader(f)}
-print(Counter(rows.get(k, "MISSING") for k in gaps))
-PY
-```
+PASS 不表示验证了所有选项。302 项历史清单含内部接口，新版公开清单不以此为分母。
+如需核对旧清单请单独运行 --include-internal。内部 Search 入口明确拒绝操作时记录 UNVERIFIED。
 
 ### 多进程故障与慢消费者
 

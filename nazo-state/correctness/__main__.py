@@ -14,6 +14,7 @@ from . import (  # noqa: F401
     commands,
     concurrency,
     extensions,
+    oracles,
     pubsub,
     remaining,
     soak,
@@ -25,6 +26,7 @@ from .harness import CASES, Unverified, server
 from .lab import topology
 from .profiles import ADAPTERS, applicability, configure
 from .tables import report
+from .visibility import selected_case, visible
 from .wire import ReplyError, Trace
 
 
@@ -44,7 +46,7 @@ def inventory(t):
     result = sorted(set(names(t.db("COMMAND"))))
     if not result:
         raise AssertionError("empty COMMAND")
-    return result
+    return [cmd for cmd in result if visible(t.options, cmd)]
 
 
 def run_case(options, name, fn, targets):
@@ -95,7 +97,7 @@ def run_case(options, name, fn, targets):
         result.update(status="ERROR", error="missing target " + str(targets - reached))
     result["seconds"] = round(time.monotonic() - start, 4)
     (folder / "result.json").write_text(json.dumps(result, indent=2))
-    print(name, result["status"], result.get("error", "")[:150], flush=True)
+    print(name, result["status"], ascii(result.get("error", ""))[1:-1][:150], flush=True)
     return result
 
 
@@ -148,6 +150,9 @@ def main():
     p.add_argument("--soak-seconds", type=int, default=300)
     p.add_argument("--engine", choices=ADAPTERS)
     p.add_argument("--profile")
+    p.add_argument(
+        "--include-internal", action="store_true", help="also exercise private and system commands"
+    )
     p.add_argument("--sentinel-bin")
     p.add_argument("--label")
     p.add_argument("--steps", type=int, default=500)
@@ -169,7 +174,7 @@ def main():
         p.error("provide absolute foreground executable with {port}")
     if o.messages < 4 or o.steps < 9 or min(o.timeout, o.deadline, o.soak_seconds) <= 0:
         p.error("messages >=4, steps >=9, other limits positive")
-    selected = {k: v for k, v in CASES.items() if not o.only or k.startswith(tuple(o.only))}
+    selected = {k: v for k, v in CASES.items() if selected_case(o, k, v[1])}
     if not selected:
         p.error("empty selection")
     o.out.mkdir(parents=True, exist_ok=False)
@@ -197,6 +202,7 @@ def main():
     results = [inv] + [run_case(o, name, *selected[name]) for name in sorted(selected)]
     catalog_names = set(catalog.read_text().split()) if not o.only else set()
     catalog_names.update(o.profile.get("commands", {}))
+    catalog_names = {cmd for cmd in catalog_names if visible(o, cmd)}
     rows = list(coverage(set(inv.get("value", [])), results, catalog_names))
     report(o, results, rows)
     summary = dict(
