@@ -1,5 +1,7 @@
 # Nazo-State 跨库基准
 
+[独立正确性测试与发布前检查](correctness/README.md)覆盖嵌入式和 RESP，包含 Stream、Pub/Sub、阻塞命令及覆盖缺口报告。
+
 这套工具比较同一台 Linux 主机上、同一资源预算和确认语义下的 **RESP2 闭环请求**。所有服务使用同一个 [memtier_benchmark](https://github.com/redis/memtier_benchmark/tree/609d7a188b806ff00ac3472c7f8f486e74c72d00) 二进制。没有按数据库名称切换负载的分支。
 
 [嵌入式与恢复验收](acceptance/) 单独运行。借用读取、事务、故障恢复、开放到达和 TCP 吞吐不混排。此仓库没有导入历史胜率。
