@@ -10,6 +10,8 @@ from pathlib import Path
 from acceptance.accept import rows_for
 from acceptance.verify import check_output, sha
 
+from .tables import render, write_csv
+
 
 def matrix():
     for row in rows_for("compact", 1):
@@ -60,6 +62,7 @@ def main():
     plan = dict(binary=str(binary), sha256=sha(binary), rows=rows)
     (args.out / "plan.json").write_text(json.dumps(plan, indent=2))
     failures = []
+    items = []
     for row in rows:
         folder = args.out / row["id"]
         try:
@@ -69,13 +72,17 @@ def main():
             result = dict(status="ERROR", error=str(exc))
             failures.append(row["id"])
             print(row["id"], exc, flush=True)
+        items.append([row["id"], result["status"], result.get("error", "")])
         (folder / "result.json").write_text(json.dumps(result))
+    head = ["case", "status", "reason"]
+    write_csv(args.out / "cases.csv", head, items)
+    render(args.out / "report.html", [("Native API", head, items)])
     summary = dict(cases=len(rows), failures=failures, unchanged=sha(binary) == plan["sha256"])
     (args.out / "summary.json").write_text(json.dumps(summary))
     hashes = {str(p.relative_to(args.out)): sha(p) for p in args.out.rglob("*") if p.is_file()}
     (args.out / "SHA256.json").write_text(json.dumps(hashes, indent=2))
     print(summary)
-    return int(bool(failures) or not summary["unchanged"])
+    return int(not summary["unchanged"])
 
 
 if __name__ == "__main__":

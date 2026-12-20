@@ -1,4 +1,4 @@
-# 正确性与协议兼容性
+# RESP 服务逐项验证与跨库对照
 
 在 benchmarks/nazo-state 目录执行。Linux、Python 3.11+、可读 /proc、无额外 Python 依赖。
 只使用可信的独立前台程序和空白数据目录。不要传现有数据库地址、外部配置、持久化目录、
@@ -15,24 +15,54 @@ python3 -B -m correctness --engine redis --out runs/redis -- /opt/redis-server -
 python3 -B -m correctness --engine valkey --out runs/valkey -- /opt/valkey-server --bind 127.0.0.1 --port '{port}' --save '' --appendonly no
 ```
 
-独立执行每条命令。任何用例未通过（含不支持）都返回非零，仍生成完整报告。
-按需追加 --require-complete，清单中存在未覆盖项也会返回非零。每次使用新的输出目录。
-以下为单独运行的发布前检查，不修改已有的计时入口。只允许完整的同版套件及同一 ELF。
-复核使用 SHA-256 清单检查缺失和修改，清单自身需要外部归档，不提供签名或防伪证明。
+每次使用新的输出目录。运行结束后直接打开 report.html。cases.csv 逐项列出用例结果、耗时、
+原因、目标和发送记录。coverage.csv 包含服务端声明、实际触达、关联用例和配置声明。
+各项独立报告，无总分或一票否决。退出码 0 代表生成了有请求记录的报告，允许包含失败和错误。
+参数不合法、无法产生任何请求记录、运行期间可执行文件变化等会返回非零。对照时检查计划、
+实际运行记录和二进制摘要。SHA-256 清单用于发现修改，不是签名。
 
 ```sh
-python3 -B -m correctness.gate runs/nazo /opt/nazo-state-server --scope compact
-python3 -B -m correctness.gate runs/nazo /opt/nazo-state-server --scope async
-python3 -B -m correctness.gate runs/nazo /opt/nazo-state-server --scope compact --require XACK 'XGROUP|CREATE'
-python3 -B -m correctness.gate runs/nazo /opt/nazo-state-server --scope all
+python3 -B -m correctness.compare --out runs/comparison runs/nazo runs/redis runs/valkey
 ```
 
-* compact 检查当前 36 项 TCP 矩阵的命令和并发、事务、模型用例。参数或模式变化要重新评审。
-* async 要求全部 stream、blocking、pubsub 用例通过，包括 TS.READ 等扩展，并要求 soak 慢消费者测试至少 300 秒。
-* topology 检查 cluster、replication 和 sentinel。storage 检查所有 storage 用例，含原生 WAL 和 AOF。
-  两者均采用严格口径。引擎缺失某项功能时，需分项解读，用例明细保留在对应目录。
-* all 要求整个命令并集和所有用例通过，含可选模块和引擎专属用例。存在拒绝或无法验证的项目时禁止宣称全部通过。
-* 门禁不能代替性能试验中的状态校验，也不证明服务配置、持久化策略或发布二进制等价。
+合并工具核对各报告文件清单，按用例名和指令名合并，另列 persistence.csv。
+该表按持久化行为对齐不同适配器的用例，保留实际用例名称。检查点用例同时覆盖显式同步和日志整理，
+不应据此推断两者所用算法或持久性窗口相同。重复的标签需在启动时用 --label 区分。
+同名 profile 用例横向比较前请核对 plan.json 中的断言。只运行部分测试时，表外项目没有结论。
+
+| 状态 | 含义 |
+| --- | --- |
+| PASS | 该用例全部断言通过，声明的测试目标已发出 |
+| FAIL | 回复或状态与断言不符，检查是否适用该语义 |
+| UNSUPPORTED | 实际收到未知命令或子命令等回复 |
+| REJECTED | 服务端拒绝请求，可能涉及配置、权限或前置条件 |
+| N/A | 架构不适用或配置明确排除，原因随表保留 |
+| UNVERIFIED | 缺少适配器、不可观察或只能确认内部操作受限 |
+| ERROR | 运行异常，例如超时、连接中断或启动失败 |
+| UNTESTED / NOT RUN | 尚无目标发送记录，或此次未选中 |
+
+### 接入其他 RESP 服务
+
+默认使用 resp 适配器，在本地启动隔离前台进程。只传服务自身的启动参数，必须包含 {port}，
+可用 {dir} 表示临时工作目录。要求单实例、回环监听、无需初始认证。不要接入在线服务。
+普通指令、事务、并发、阻塞、订阅和复制等用例直接使用 RESP。COMMAND 仅作为声明来源，
+不可用时标为 unknown，继续发送测试。RESP 定义消息格式。具体命令的内置断言采用 Redis
+兼容语义，协议相同并不保证语义相同。集群启动、Sentinel 和落盘故障等需要专用启动参数，
+通用模式保留 UNVERIFIED。其他引擎需要相应的适配器才能验证这些行为。
+
+```sh
+python3 -B -m correctness --profile correctness/example.json --label my-service --out runs/other \
+  -- /opt/my-resp --bind 127.0.0.1 --port '{port}'
+```
+
+可省略 --profile。配置文件须可信，scenarios 中的请求会直接发给临时实例。
+使用 example.json 作为起点，按服务实际承诺调整。adapter 指定启动与故障适配器，
+name 指定名称，commands 记录大写指令名和支持声明，不根据声明自动授予 PASS。
+not_applicable 按完整用例名给出排除理由，公开对比时必须保留。scenarios 为每项自定义语义
+新建独立实例，逐步发送 send 数组并核对 expect 或完整错误文本 error。支持 UTF-8 字符串、
+数字、数组、布尔值与 null 回复。未知命令不会通过预期错误断言。自定义断言不覆盖内置结果。
+例子见 [example.json](example.json)。对仅提供 RESP 编解码、不提供 KV 语义的工具，请使用
+--only profile. 选择自己的断言。此套件仍要求工具能作为本地 TCP 服务启动。
 
 ### 加压与复现
 
@@ -86,7 +116,7 @@ PY
 
 coverage.csv 区分声明、计划、实际发出及通过。PASS 只表示已注册用例通过，
 PARTIAL 表示仅部分通过，REVIEW 需追溯失败用例，UNTESTED 包括前置失败后没执行到的指令。
-用例状态区分 UNSUPPORTED、REJECTED、INCORRECT、UNVERIFIED 和 ERROR。
+用例状态区分 UNSUPPORTED、REJECTED、FAIL、UNVERIFIED 和 ERROR。
 一个复合用例失败不意味着全部关联指令都有缺陷。events.jsonl 按单调时间记录连接、
 请求、回复及断开，二进制采用 Base64。plan.json、result.json、server.log 和 failure.txt
 供复查。日志包含启动参数与合成测试数据，发布前检查路径和敏感信息。
@@ -141,7 +171,13 @@ python3 -B -m correctness --engine nazo --out runs/hour --only soak. --soak-seco
   仅在标记存在时匹配临时 state/state.wal 的设备号与 inode。未命中注入点会失败。
   延迟同步时先检查未提前确认，再放行真实系统调用。模拟写满 ENOSPC 和同步 EIO 时，
   取消故障后新连接仍须收到 MISCONF。杀进程重开后必须保留已同步前缀、排除被熔断写入，
-  并能重新写入、同步和再次恢复。其他引擎不套用此 WAL 布局，标记 UNVERIFIED。
+  并能重新写入、同步和再次恢复。AOF 适配器将这些 WAL 专属用例列成 N/A。
+* Redis、Valkey 使用 appendonlydir 下唯一的增量 AOF。用硬链接固定临时目标 inode，
+  标记存在时拦截该文件的 write、writev、fsync 或 fdatasync。always 下延迟同步检查回复顺序，
+  EIO 和 ENOSPC 需断开且进程以 1 退出，恢复时核验已确认前缀，写满时排除失败写入。
+  everysec 写满时核验 INFO 中的错误、第二连接 MISCONF、撤销故障后的自动重试、
+  WAITAOF 和重启状态。另测停机后截掉最后一条 MSET 的末尾两字节并检查恢复与再次追加。
+  这些断言针对当前适配器的同步策略，其他实现可增加自己的故障用例。
 * 普通写流水线共享同步，EIO 后未确认的完整帧可能恢复。显式 NZSYNC 失败时，
   同一流水线后续写入不得恢复。另在停机后将最后一帧截短一字节，核验完整前缀与修复后追加。
   SIGKILL 保留操作系统页缓存。上述测试无法证明物理断电、磁盘缓存掉电或跨机分区安全。
@@ -156,5 +192,5 @@ python3 -B -m correctness.endurance.stream --engine nazo --out runs/lag --soak-s
 按约 10 条每秒追加。快组逐条读取并确认，慢组每新增 10 条读取 8 条、确认最早的 4 条，
 形成已投递未确认与尚未投递两种积压。断开慢消费者，逐条检查归属、投递次数和内容，
 用 XAUTOCLAIM 每页 64 条接管，核对投递次数由 1 变 2，再读取未投递部分并确认两组清空。
-此项独立出报告，不计入 async 门禁。result.json 记录额外试验模块摘要。
+此项独立生成报告。result.json 记录额外试验模块摘要。
 长时间运行会增加 Stream 和日志占用，调高 --deadline 时为末尾接管和校验预留时间。

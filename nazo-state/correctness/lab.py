@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from .harness import case, eventually, free_port, owns_port
-from .wire import Client
+from .wire import Client, ReplyError
 
 
 def labcase(name, commands):
@@ -72,6 +72,16 @@ class Node:
 
             eventually(ready, self.lab.options.timeout)
         self.db = self.connect()
+        if self.mode in ("always", "everysec", "no") or self.generation > 1:
+
+            def loaded():
+                try:
+                    self.db("PING")
+                except ReplyError as error:
+                    return not str(error).startswith("LOADING ")
+                return True
+
+            eventually(loaded, self.lab.options.timeout)
         return self
 
     def stop(self, crash=False):
@@ -99,9 +109,7 @@ class Node:
 class Lab:
     def __init__(self, options, folder, trace, root):
         self.options, self.folder, self.trace, self.root = options, folder, trace, Path(root)
-        self.nazo = options.engine == "nazo" or (
-            options.engine == "auto" and "127.0.0.1:{port}" in options.argv
-        )
+        self.nazo = options.engine == "nazo"
         self.nodes = []
 
     def node(self, name, mode="plain", extra=(), env=None):

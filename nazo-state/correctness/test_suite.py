@@ -57,3 +57,44 @@ class SuiteTests(unittest.TestCase):
         gaps = set(Path(__file__).with_name("gaps.txt").read_text().split())
         self.assertEqual(len(gaps), 302)
         self.assertFalse(gaps - set.union(*(v[1] for v in CASES.values())))
+
+    def test_profiles(self):
+        from types import SimpleNamespace
+
+        from .profiles import applicability
+
+        for adapter, wal, aof in (
+            ("nazo", True, False),
+            ("redis", False, True),
+            ("valkey", False, True),
+        ):
+            spec = SimpleNamespace(engine=adapter, profile={})
+            self.assertEqual(applicability(spec, "storage.fault-always-full") is None, wal)
+            self.assertEqual(applicability(spec, "storage.aof-always-eio") is None, aof)
+            self.assertIsNone(applicability(spec, "command.strings"))
+        generic = SimpleNamespace(engine="resp", profile={})
+        self.assertEqual(applicability(generic, "storage.waitaof")[0], "UNVERIFIED")
+        self.assertIsNone(applicability(generic, "replication.applied"))
+
+    def test_capability_evidence(self):
+        from .__main__ import command_status
+
+        unsupported = dict(status="UNSUPPORTED", exercised=["GET", "SET"], rejected_request="SET")
+        skipped = dict(status="N/A", exercised=[])
+        passed = dict(status="PASS", exercised=["GET", "SET"])
+        self.assertEqual(command_status("GET", [unsupported]), "REVIEW")
+        self.assertEqual(command_status("SET", [unsupported]), "UNSUPPORTED")
+        self.assertEqual(command_status("SET", [skipped]), "N/A")
+        self.assertEqual(command_status("GET", [passed, skipped]), "PASS")
+        self.assertEqual(command_status("SET", [passed, unsupported]), "PARTIAL")
+
+    def test_custom_profile(self):
+        from .profiles import add_scenario
+
+        registry = {}
+        add_scenario(registry, "counter", [{"send": ["incr", "a"], "expect": 1}])
+        self.assertEqual(registry["profile.counter"][1], {"INCR"})
+        with self.assertRaises(ValueError):
+            add_scenario(registry, "../invalid", [{"send": ["GET", "a"], "expect": None}])
+        with self.assertRaises(ValueError):
+            add_scenario(registry, "empty", [])

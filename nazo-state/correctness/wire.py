@@ -126,6 +126,7 @@ class Client:
             self.log("close", None)
 
     def send(self, *args):
+        self.request = tuple(encode(x).upper() for x in args[:2])
         self.log("send", args)
         self.sock.sendall(pack(args))
 
@@ -133,6 +134,9 @@ class Client:
         value = read(self.f)
         self.log("recv", value)
         if isinstance(value, ReplyError):
+            if hasattr(self, "request"):
+                size = 2 if "subcommand" in str(value).lower() else 1
+                value.request = b"|".join(self.request[:size]).decode(errors="replace")
             raise value
         return value
 

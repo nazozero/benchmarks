@@ -14,7 +14,7 @@ static int match(int fd, const char *phase) {
     struct stat file, wal;
     const char *mode = getenv("TEST_DISK_FAULT");
     return mode && !strcmp(mode, phase) && !access("armed", F_OK) &&
-           !fstat(fd, &file) && !stat("state/state.wal", &wal) &&
+           !fstat(fd, &file) && !stat("fault-target", &wal) &&
            file.st_dev == wal.st_dev && file.st_ino == wal.st_ino;
 }
 

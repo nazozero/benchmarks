@@ -1,0 +1,15 @@
+{
+  "name": "RESP-memory",
+  "adapter": "resp",
+  "commands": {"GET": true, "SET": true, "INCR": true},
+  "not_applicable": {"storage.waitaof": "Memory-only test instance"},
+  "scenarios": {
+    "counter-lifecycle": [
+      {"send": ["SET", "count", "9"], "expect": "OK"},
+      {"send": ["INCR", "count"], "expect": 10},
+      {"send": ["GET", "count"], "expect": "10"},
+      {"send": ["DEL", "count"], "expect": 1},
+      {"send": ["GET", "count"], "expect": null}
+    ]
+  }
+}

@@ -2,7 +2,6 @@
 
 import argparse
 import collections
-import csv
 import hashlib
 import json
 import signal
@@ -24,6 +23,8 @@ from . import (  # noqa: F401
 )
 from .harness import CASES, Unverified, server
 from .lab import topology
+from .profiles import ADAPTERS, applicability, configure
+from .tables import report
 from .wire import ReplyError, Trace
 
 
@@ -41,8 +42,8 @@ def inventory(t):
                     yield from names(row[9])
 
     result = sorted(set(names(t.db("COMMAND"))))
-    if not result or "GET" not in result:
-        raise AssertionError("empty or incomplete COMMAND")
+    if not result:
+        raise AssertionError("empty COMMAND")
     return result
 
 
@@ -52,6 +53,13 @@ def run_case(options, name, fn, targets):
     trace = Trace(folder / "events.jsonl")
     start = time.monotonic()
     result = dict(name=name, targets=sorted(targets), status="PASS")
+    skip = applicability(options, name)
+    if skip:
+        trace.out.close()
+        result.update(status=skip[0], error=skip[1], seconds=0, exercised=[])
+        (folder / "result.json").write_text(json.dumps(result, indent=2))
+        print(name, *skip, flush=True)
+        return result
     try:
         signal.alarm(options.deadline)
         factory = topology if getattr(fn, "needs_lab", False) else server
@@ -62,7 +70,7 @@ def run_case(options, name, fn, targets):
     except Exception as exc:
         status = "ERROR"
         if isinstance(exc, AssertionError):
-            status = "INCORRECT"
+            status = "FAIL"
         elif isinstance(exc, Unverified):
             status = "UNVERIFIED"
         elif isinstance(exc, ReplyError):
@@ -74,6 +82,8 @@ def run_case(options, name, fn, targets):
                 )
                 else "REJECTED"
             )
+        if isinstance(exc, ReplyError) and hasattr(exc, "request"):
+            result["rejected_request"] = exc.request
         result.update(status=status, error=str(exc)[:1200])
         (folder / "failure.txt").write_text(traceback.format_exc())
     finally:
@@ -89,22 +99,44 @@ def run_case(options, name, fn, targets):
     return result
 
 
+def command_status(cmd, relevant):
+    active = [r for r in relevant if r["status"] != "N/A"]
+    if any(
+        r["status"] == "FAIL" and len(r.get("targets", [])) == 1 and cmd in r["exercised"]
+        for r in active
+    ):
+        return "FAIL"
+    if not active:
+        return "N/A" if relevant else "UNTESTED"
+    reached = [r for r in active if cmd in r["exercised"]]
+    if not reached:
+        return "UNVERIFIED" if all(r["status"] == "UNVERIFIED" for r in active) else "UNTESTED"
+    if all(r["status"] == "PASS" for r in active):
+        return "PASS"
+    if any(r["status"] == "PASS" for r in reached):
+        return "PARTIAL"
+    for status in ("UNSUPPORTED", "REJECTED"):
+        if all(r["status"] == status and cmd == r.get("rejected_request") for r in reached):
+            return status
+    if all(r["status"] == "UNVERIFIED" for r in reached):
+        return "UNVERIFIED"
+    return "REVIEW"
+
+
 def coverage(declared, results, catalog):
     for cmd in sorted(declared | catalog | set().union(*(set(r["targets"]) for r in results))):
         relevant = [r for r in results if cmd in r["targets"]]
         reached = [r for r in relevant if cmd in r["exercised"]]
         passed = [r for r in reached if r["status"] == "PASS"]
-        status = "UNTESTED"
-        if reached:
-            status = "PASS" if len(passed) == len(relevant) else "PARTIAL" if passed else "REVIEW"
+        status = command_status(cmd, relevant)
         yield [
             cmd,
-            cmd in declared,
+            cmd in declared if results[0]["status"] == "PASS" else "unknown",
             status,
             len(relevant),
             len(reached),
             len(passed),
-            " ".join(r["name"] for r in relevant if r not in passed),
+            " ".join(r["name"] for r in relevant if r not in passed and r["status"] != "N/A"),
         ]
 
 
@@ -114,14 +146,17 @@ def main():
     p.add_argument("--seed", type=int, default=20261220)
     p.add_argument("--messages", type=int, default=256)
     p.add_argument("--soak-seconds", type=int, default=300)
-    p.add_argument("--engine", choices=["auto", "nazo", "redis", "valkey"], default="auto")
+    p.add_argument("--engine", choices=ADAPTERS)
+    p.add_argument("--profile")
+    p.add_argument("--label")
     p.add_argument("--steps", type=int, default=500)
     p.add_argument("--timeout", type=float, default=5)
     p.add_argument("--deadline", type=int, default=480, help="per case, seconds")
     p.add_argument("--only", action="append", default=[])
-    p.add_argument("--require-complete", action="store_true")
+
     p.add_argument("argv", nargs=argparse.REMAINDER)
     o = p.parse_args()
+    configure(o, CASES)
     if o.argv[:1] == ["--"]:
         o.argv.pop(0)
     if not o.argv or not Path(o.argv[0]).is_absolute() or "{port}" not in " ".join(o.argv):
@@ -129,8 +164,8 @@ def main():
     if o.messages < 4 or o.steps < 9 or min(o.timeout, o.deadline, o.soak_seconds) <= 0:
         p.error("messages >=4, steps >=9, other limits positive")
     selected = {k: v for k, v in CASES.items() if not o.only or k.startswith(tuple(o.only))}
-    if not selected or (o.only and o.require_complete):
-        p.error("empty selection or strict coverage with filters")
+    if not selected:
+        p.error("empty selection")
     o.out.mkdir(parents=True, exist_ok=False)
     root = Path(__file__).parent
     binary = Path(o.argv[0])
@@ -154,11 +189,10 @@ def main():
     signal.signal(signal.SIGALRM, expire)
     inv = run_case(o, "inventory", inventory, {"COMMAND"})
     results = [inv] + [run_case(o, name, *selected[name]) for name in sorted(selected)]
-    rows = list(coverage(set(inv.get("value", [])), results, set(catalog.read_text().split())))
-    with (o.out / "coverage.csv").open("w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["command", "declared", "status", "planned", "reached", "passed", "open_cases"])
-        w.writerows(rows)
+    catalog_names = set(catalog.read_text().split()) if not o.only else set()
+    catalog_names.update(o.profile.get("commands", {}))
+    rows = list(coverage(set(inv.get("value", [])), results, catalog_names))
+    report(o, results, rows)
     summary = dict(
         cases=collections.Counter(r["status"] for r in results),
         commands=collections.Counter(row[2] for row in rows),
@@ -168,12 +202,7 @@ def main():
     (o.out / "summary.json").write_text(json.dumps(summary, indent=2))
     hashes = {str(f.relative_to(o.out)): digest(f) for f in sorted(o.out.rglob("*")) if f.is_file()}
     (o.out / "SHA256.json").write_text(json.dumps(hashes, indent=2))
-    return int(
-        not summary["unchanged"]
-        or any(r["status"] != "PASS" for r in results)
-        or o.require_complete
-        and any(row[2] != "PASS" for row in rows)
-    )
+    return int(not summary["unchanged"] or not any(r["exercised"] for r in results))
 
 
 if __name__ == "__main__":
