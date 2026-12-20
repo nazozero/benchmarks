@@ -46,7 +46,10 @@ def extract(folder, meta, case, engine):
         return {**meta, 'error': row['failure'].strip().splitlines()[-1]}
     require(row['verified'] == case['keys'], 'missing verification')
     raw = json.loads((folder/'measure.json').read_bytes())
-    result = metrics(raw)
+    result = metrics(raw, case)
+    if 'ttl' in case:
+        result.update(row['expiry'], misses_s=raw['ALL STATS']['Totals']['Misses/sec'],
+                      hits_s=raw['ALL STATS']['Totals']['Hits/sec'])
     response_bytes(raw, case)
     require(row['completed'] == result['count'], 'wrong completed count')
     require(row['cpu_ns'] > 0, 'no process CPU')
@@ -61,6 +64,8 @@ def extract(folder, meta, case, engine):
 def score(rows, plan, case, metric):
     if any(r['error'] for r in rows):
         return 'failed'
+    if case.get('expiring') and case['ratio'] != '1:0':
+        return 'descriptive_only'  # hit ratios vary with server throughput
     if plan['profile'] == 'smoke':
         return 'smoke'
     if any(r['client_pct'] >= 85 or r['wall'] > case['seconds']*1.06 or

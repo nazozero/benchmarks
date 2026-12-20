@@ -28,6 +28,7 @@ def configure(options, cases):
         "cluster",
         "sentinel",
         "storage",
+        "tls",
     }:
         raise ValueError("unknown profile keys")
     omitted = spec.get("not_applicable", {})
@@ -64,7 +65,7 @@ def applicability(options, name):
     if adapter == "resp" and name in ("admin.acl-files", "admin.config-rewrite", "admin.debug"):
         return "UNVERIFIED", "requires additional server startup flags"
     family, _, op = name.partition(".")
-    if family in ("cluster", "sentinel", "storage"):
+    if family in ("cluster", "sentinel", "storage", "tls"):
         if family not in spec:
             return "UNVERIFIED", "no " + family + " configuration"
         if spec[family] is False:
@@ -117,6 +118,13 @@ def validate(spec):
             raise ValueError("expected argument vector")
 
     args(spec.get("launch", []))
+    if "tls" in spec and spec["tls"] is not False:
+        tls = spec["tls"]
+        if not isinstance(tls, dict) or set(tls) != {"args"}:
+            raise ValueError("expected tls.args")
+        args(tls["args"])
+        if not all(token in " ".join(tls["args"]) for token in ("{cert}", "{key}", "{port}")):
+            raise ValueError("TLS needs certificate, key and port placeholders")
     for field in ("internal_commands", "deprecated_commands"):
         names = spec.get(field, [])
         args(names)

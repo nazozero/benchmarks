@@ -284,3 +284,28 @@ python3 -B -m correctness.endurance.stream --engine nazo --out runs/lag --soak-s
 用 XAUTOCLAIM 每页 64 条接管，核对投递次数由 1 变 2，再读取未投递部分并确认两组清空。
 此项独立生成报告。result.json 记录额外试验模块摘要。
 长时间运行会增加 Stream 和日志占用，调高 --deadline 时为末尾接管和校验预留时间。
+
+## TLS 1.3 互操作
+
+默认独立记录 tls.classic（X25519）、tls.hybrid（X25519MLKEM768）和 tls.mlkem（MLKEM768）。
+建议测试机使用 OpenSSL 3.5+。每项仅向服务端提供一个组，核对实际协商组、协议版本、
+临时自签证书信任和 localhost 名称，精确比对 PING 和含 NUL、CRLF 的 SET/GET 回复。
+另测错误主机名、不信任证书和明文 PING。证书采用 ECDSA P-256，后量子范围限于密钥交换。
+握手日志在 events.jsonl，私钥随临时目录清理。TLS 行独立于明文命令覆盖率。
+
+Redis、Valkey 和启用 TLS 的 KiviDB 预设已提供启动参数。用下列命令单独运行，inventory 仍用明文临时实例。
+
+```sh
+python3 -m correctness --engine redis --only tls. --out runs/redis-tls -- \
+  /usr/bin/redis-server --bind 127.0.0.1 --port '{port}'
+```
+
+其他引擎在 profile 中提供如下字段，按实际 CLI 替换。args 是专用 TLS 进程的完整参数，
+不含程序名和由工具追加的模块参数。必须只监听回环。缺配置或客户端缺组记 UNVERIFIED，
+显式 tls=false 记 N/A。已配置的握手失败只说明该配置下未通过，不能推断所有构建均不支持。
+
+```json
+{"tls":{"args":["--bind","127.0.0.1","--port","0","--tls-port","{port}",
+ "--tls-cert-file","{cert}","--tls-key-file","{key}","--tls-ca-cert-file","{cert}",
+ "--tls-auth-clients","no"]}}
+```

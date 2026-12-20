@@ -102,7 +102,34 @@ def compact():
         yield row
 
 
+def patterns():
+    # Ratios are SET:GET. Keep this extension independent of compact.
+    for label, pattern, ratio, ttl in (
+        ('seq-get', 'S:S', '0:1', None),
+        ('seq-set', 'S:S', '1:0', None),
+        ('zipf', 'Z:Z', '1:4', None),
+        ('gaussian', 'G:G', '1:4', None),
+        ('ttl-long', 'R:R', '1:0', [120, 180]),
+        ('ttl-short', 'R:R', '1:0', [1, 3]),
+        ('ttl-mix', 'R:R', '1:99', [1, 3]),
+    ):
+        row = local('mix', 'kv', 4, 16, 64, 65536, 10 if ttl else 5)
+        row['name'] = row['name'].replace('-mix-', '-' + label + '-')
+        row.update(pattern=pattern, ratio=ratio)
+        args = row['args']
+        args[args.index('--ratio')+1] = ratio
+        args[args.index('--key-pattern')+1] = pattern
+        if pattern == 'Z:Z':
+            args.append('--key-zipf-exp=1.1')
+        if ttl:
+            row.update(ttl=ttl, expiring=ttl[1] < row['seconds'])
+            args.append('--expiry-range=%d-%d' % tuple(ttl))
+        yield row
+
+
 def suite(profile):
+    if profile == 'patterns':
+        return list(patterns())
     if profile == 'compact':
         return list(compact())
     if profile == 'redis':

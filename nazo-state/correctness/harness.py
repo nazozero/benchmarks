@@ -60,10 +60,10 @@ def owns_port(pid, port):
 
 
 class Fixture:
-    def __init__(self, port, trace, options):
+    def __init__(self, port, trace, options, connect=True):
         self.port, self.trace, self.options = port, trace, options
         self.clients = []
-        self.db = self.client()
+        self.db = self.client() if connect else None
 
     def client(self):
         c = Client(self.port, len(self.clients), self.trace, self.options.timeout)
@@ -109,7 +109,7 @@ def free_port():
 
 
 @contextlib.contextmanager
-def server(options, folder, trace):
+def server(options, folder, trace, *, connect=True):
     with (
         Path(__file__).open("rb") as lock,
         tempfile.TemporaryDirectory() as work,
@@ -140,7 +140,7 @@ def server(options, folder, trace):
             eventually(ready, options.timeout)
             fcntl.flock(lock, fcntl.LOCK_UN)
             verify_loaded(proc.pid, options.modules)
-            f = Fixture(port, trace, options)
+            f = Fixture(port, trace, options, connect)
             yield f
             if proc.poll() is not None:
                 raise RuntimeError(f"unexpected server exit {proc.returncode}")
