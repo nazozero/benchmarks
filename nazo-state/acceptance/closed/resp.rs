@@ -91,6 +91,33 @@ impl Client {
         self.read_reply()
     }
 
+    /// One pipeline, with both integer replies checked before counting a transaction.
+    pub fn transfer(&mut self, from: &[u8], to: &[u8]) -> io::Result<i64> {
+        self.request.clear();
+        encode(&mut self.request, &[b"MULTI"])?;
+        encode(&mut self.request, &[b"INCRBY", to, b"1"])?;
+        encode(&mut self.request, &[b"INCRBY", from, b"-1"])?;
+        encode(&mut self.request, &[b"EXEC"])?;
+        self.stream.get_mut().write_all(&self.request)?;
+        for expected in [b"OK".as_slice(), b"QUEUED", b"QUEUED"] {
+            if self.read_reply()? != Reply::Simple(expected) {
+                return Err(io::Error::other("transaction queue rejected"));
+            }
+        }
+        self.line.clear();
+        self.stream.read_until(b'\n', &mut self.line)?;
+        if self.line != b"*2\r\n" {
+            return Err(io::Error::other("EXEC did not return a pair"));
+        }
+        let Reply::Integer(value) = self.read_reply()? else {
+            return Err(io::Error::other("missing increment result"));
+        };
+        if !matches!(self.read_reply()?, Reply::Integer(_)) {
+            return Err(io::Error::other("missing decrement result"));
+        }
+        Ok(value)
+    }
+
     pub fn read_reply(&mut self) -> io::Result<Reply<'_>> {
         self.line.clear();
         self.stream.read_until(b'\n', &mut self.line)?;

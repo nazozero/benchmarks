@@ -3,6 +3,8 @@
     "args": [
       "--cluster-enabled",
       "yes",
+      "--cluster-announce-ip",
+      "127.0.0.1",
       "--cluster-node-timeout",
       "1500",
       "--cluster-port",

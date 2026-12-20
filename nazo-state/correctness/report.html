@@ -631,7 +631,9 @@
       a.title = k + " · " + states[k][4];
       return a;
     };
-    $("#scope").textContent = native ? "嵌入式 API" : meta.internal ? "包含内部指令" : "公开命令";
+    $("#scope").textContent = native ? "嵌入式 API" :
+      [meta.internal ? "包含内部指令" : "公开命令", meta.minimal ? "精简模式" : "完整功能",
+       meta.lua ? "含脚本" : "排除 Lua"].join(" · ");
     $("#title").textContent = multi
       ? "RESP 正确性对照"
       : native

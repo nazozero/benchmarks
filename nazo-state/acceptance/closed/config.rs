@@ -38,6 +38,7 @@ pub struct Config {
     pub pipeline: usize,
     pub io_threads: usize,
     pub server: Option<PathBuf>,
+    pub modules: Vec<String>,
     pub directory: PathBuf,
 }
 impl Config {
@@ -60,13 +61,14 @@ impl Config {
             pipeline: 1,
             io_threads: 1,
             server: None,
+            modules: Vec::new(),
             directory: "round8-data".into(),
         };
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             if a == "--help" {
                 println!(
-                    "--engine nazo|kevy|redis|valkey|generator --workload read|miss|write|changing_write|mixed20|mixed50|ttl_read|churn|tx2 --mode memory|durable --pass throughput|sampled|latency|verify --threads N --shards N --keys N --payload N --seconds S --warmup S --seed N --maintenance-ms N --ttl-ms N --pipeline N --io-threads N --server PATH --directory PATH"
+                    "--engine nazo|kevy|redis|valkey|generator --workload read|miss|write|changing_write|mixed20|mixed50|ttl_read|churn|tx2 --mode memory|durable --pass throughput|sampled|latency|verify --threads N --shards N --keys N --payload N --seconds S --warmup S --seed N --maintenance-ms N --ttl-ms N --pipeline N --io-threads N --server PATH --loadmodule PATH --directory PATH"
                 );
                 std::process::exit(0);
             }
@@ -108,6 +110,7 @@ impl Config {
                 "--ttl-ms" => num!(ttl_ms),
                 "--pipeline" => num!(pipeline),
                 "--io-threads" => num!(io_threads),
+                "--loadmodule" => c.modules.push(v),
                 "--server" => c.server = Some(v.into()),
                 "--directory" => c.directory = v.into(),
                 _ => return Err(format!("unknown option {a}")),

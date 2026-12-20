@@ -13,6 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .features import verify_loaded
 from .wire import Client, eq
 
 CASES = {}
@@ -138,6 +139,7 @@ def server(options, folder, trace):
 
             eventually(ready, options.timeout)
             fcntl.flock(lock, fcntl.LOCK_UN)
+            verify_loaded(proc.pid, options.modules)
             f = Fixture(port, trace, options)
             yield f
             if proc.poll() is not None:

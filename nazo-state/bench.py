@@ -9,6 +9,7 @@ import subprocess
 import time
 import traceback
 
+from correctness.features import arguments, modules, verify_files
 from measure import cpu_groups, require, window
 from suite import COMPACT_SETTLE, COMPACT_WARMUP, CLIENT, ROOT, canonical, digest, order, suite
 
@@ -19,7 +20,8 @@ def write(path, obj):
 
 
 def source():
-    return {p.name: digest(p) for p in ROOT.glob('*.py')}
+    files = [*ROOT.glob('*.py'), ROOT/'correctness/features.py', ROOT/'correctness/wire.py']
+    return {str(p.relative_to(ROOT)): digest(p) for p in files}
 
 
 def host(cpus):
@@ -32,6 +34,27 @@ def host(cpus):
                 quota={str(g): (g/'cpu.max').read_text().strip() for g in cpu_groups()
                        if (g/'cpu.max').is_file()},
                 ram=Path('/proc/meminfo').read_text().splitlines()[0])
+
+
+def configure_features(name, engine, minimal):
+    argv = engine['argv']
+    adapter = engine.get('adapter', name).lower()
+    if '--loadmodule' in argv:
+        raise ValueError('declare modules in module_dir or modules so they are pinned')
+    manifest = modules(argv[0], adapter, engine.get('module_dir'), engine.get('modules', []), minimal)
+    argv.extend(arguments(manifest))
+    engine['module_hashes'] = manifest
+    engine['feature_scope'] = 'minimal' if minimal else 'full-without-lua'
+    if minimal:
+        return
+    binary = Path(argv[0]).name
+    if binary in ('redis-server', 'valkey-server', 'nazo-state-server', 'kividb'):
+        adapter = binary.removesuffix('-server')
+    if adapter in ('redis', 'valkey', 'nazo', 'nazostate', 'nazo-state', 'kividb'):
+        required = ['BF.RESERVE', 'FT.CREATE', 'JSON.SET']
+        if adapter != 'valkey':
+            required.extend(['TS.CREATE', 'VADD'])
+        engine['required_commands'] = sorted(set(required + engine.get('required_commands', [])))
 
 
 def freeze(cfg, draft=False):
@@ -64,6 +87,7 @@ def freeze(cfg, draft=False):
                 name not in ('failed', 'smoke', 'noisy', 'client_or_window', 'insufficient', 'unresolved')
                 and engine['version'] and
                 Path(argv[0]).is_absolute() and '{port}' in ' '.join(argv), 'engine identity')
+        configure_features(name, engine, cfg.get('minimal', False))
         engine['sha256'] = digest(argv[0])
     if draft:
         return dict(engines=engines, client_sha256=cfg['client_sha256'], client_revision=CLIENT,
@@ -114,6 +138,8 @@ def run(path, checksum, out):
     require(plan['source'] == source() and plan['host'] == host(plan['client_cpus']+plan['server_cpus']),
             'tool or host changed')
     require(digest(plan['client']) == plan['client_sha256'], 'client changed')
+    for engine in plan['engines'].values():
+        verify_files(engine['module_hashes'])
     if plan['profile'] != 'smoke':
         require(plan.get('review', {}).get('engines') == plan['engines'], 'unreviewed binaries')
     out.mkdir(parents=True, exist_ok=False)
@@ -129,6 +155,8 @@ def run(path, checksum, out):
         row['ended_ns'] = time.time_ns()
         write(folder/'receipt.json', row)
         print(ident, meta['case'], meta['arm'], row.get('failure', 'ok'), flush=True)
+    for engine in plan['engines'].values():
+        verify_files(engine['module_hashes'])
     write(out/'SHA256.json', inventory(out))
     print('receipts sha256', digest(out/'SHA256.json'))
 

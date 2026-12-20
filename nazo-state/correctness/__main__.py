@@ -22,6 +22,7 @@ from . import (  # noqa: F401
     streams,
     topology_cases,
 )
+from .features import arguments, modules, verify_files
 from .harness import CASES, Unverified, server
 from .lab import topology
 from .profiles import ADAPTERS, applicability, configure
@@ -80,7 +81,11 @@ def run_case(options, name, fn, targets):
                 "UNSUPPORTED"
                 if any(
                     x in str(exc).lower()
-                    for x in ("unknown command", "unknown subcommand", "unsupported command")
+                    for x in (
+                        "unknown command",
+                        "unknown subcommand",
+                        "unsupported command",
+                    )
                 )
                 else "REJECTED"
             )
@@ -91,20 +96,28 @@ def run_case(options, name, fn, targets):
     finally:
         signal.alarm(0)
         trace.out.close()
-    reached = {b"|".join(a[:i]).decode(errors="replace") for a in trace.commands for i in (1, 2)}
+    reached = {
+        b"|".join(a[:i]).decode(errors="replace")
+        for a in trace.commands
+        for i in (1, 2)
+    }
     result["exercised"] = sorted(targets & reached)
     if result["status"] == "PASS" and targets - reached:
         result.update(status="ERROR", error="missing target " + str(targets - reached))
     result["seconds"] = round(time.monotonic() - start, 4)
     (folder / "result.json").write_text(json.dumps(result, indent=2))
-    print(name, result["status"], ascii(result.get("error", ""))[1:-1][:150], flush=True)
+    print(
+        name, result["status"], ascii(result.get("error", ""))[1:-1][:150], flush=True
+    )
     return result
 
 
 def command_status(cmd, relevant):
     active = [r for r in relevant if r["status"] != "N/A"]
     if any(
-        r["status"] == "FAIL" and len(r.get("targets", [])) == 1 and cmd in r["exercised"]
+        r["status"] == "FAIL"
+        and len(r.get("targets", [])) == 1
+        and cmd in r["exercised"]
         for r in active
     ):
         return "FAIL"
@@ -112,13 +125,19 @@ def command_status(cmd, relevant):
         return "N/A" if relevant else "UNTESTED"
     reached = [r for r in active if cmd in r["exercised"]]
     if not reached:
-        return "UNVERIFIED" if all(r["status"] == "UNVERIFIED" for r in active) else "UNTESTED"
+        return (
+            "UNVERIFIED"
+            if all(r["status"] == "UNVERIFIED" for r in active)
+            else "UNTESTED"
+        )
     if all(r["status"] == "PASS" for r in active):
         return "PASS"
     if any(r["status"] == "PASS" for r in reached):
         return "PARTIAL"
     for status in ("UNSUPPORTED", "REJECTED"):
-        if all(r["status"] == status and cmd == r.get("rejected_request") for r in reached):
+        if all(
+            r["status"] == status and cmd == r.get("rejected_request") for r in reached
+        ):
             return status
     if all(r["status"] == "UNVERIFIED" for r in reached):
         return "UNVERIFIED"
@@ -126,7 +145,9 @@ def command_status(cmd, relevant):
 
 
 def coverage(declared, results, catalog):
-    for cmd in sorted(declared | catalog | set().union(*(set(r["targets"]) for r in results))):
+    for cmd in sorted(
+        declared | catalog | set().union(*(set(r["targets"]) for r in results))
+    ):
         relevant = [r for r in results if cmd in r["targets"]]
         reached = [r for r in relevant if cmd in r["exercised"]]
         passed = [r for r in reached if r["status"] == "PASS"]
@@ -138,7 +159,9 @@ def coverage(declared, results, catalog):
             len(relevant),
             len(reached),
             len(passed),
-            " ".join(r["name"] for r in relevant if r not in passed and r["status"] != "N/A"),
+            " ".join(
+                r["name"] for r in relevant if r not in passed and r["status"] != "N/A"
+            ),
         ]
 
 
@@ -151,9 +174,14 @@ def main():
     p.add_argument("--engine", choices=ADAPTERS)
     p.add_argument("--profile")
     p.add_argument(
-        "--include-internal", action="store_true", help="also exercise private and system commands"
+        "--include-internal",
+        action="store_true",
+        help="also exercise private and system commands",
     )
     p.add_argument("--sentinel-bin")
+    p.add_argument("--include-lua", action="store_true")
+    p.add_argument("--minimal", action="store_true", help="explicitly omit the bundle")
+    p.add_argument("--module-dir")
     p.add_argument("--label")
     p.add_argument("--steps", type=int, default=500)
     p.add_argument("--timeout", type=float, default=5)
@@ -170,10 +198,22 @@ def main():
         o.sentinel_sha256 = digest(Path(o.sentinel_bin))
     if o.argv:
         o.argv[1:1] = o.profile.get("launch", [])
-    if not o.argv or not Path(o.argv[0]).is_absolute() or "{port}" not in " ".join(o.argv):
+    if (
+        not o.argv
+        or not Path(o.argv[0]).is_absolute()
+        or "{port}" not in " ".join(o.argv)
+    ):
         p.error("provide absolute foreground executable with {port}")
     if o.messages < 4 or o.steps < 9 or min(o.timeout, o.deadline, o.soak_seconds) <= 0:
         p.error("messages >=4, steps >=9, other limits positive")
+    o.modules = modules(
+        o.argv[0],
+        o.engine,
+        o.module_dir or o.profile.get("module_dir"),
+        o.profile.get("modules", []),
+        o.minimal,
+    )
+    o.argv.extend(arguments(o.modules))
     selected = {k: v for k, v in CASES.items() if selected_case(o, k, v[1])}
     if not selected:
         p.error("empty selection")
@@ -186,7 +226,9 @@ def main():
         binary_sha256=digest(binary),
         sources={
             f.name: digest(f)
-            for f in sorted([*root.glob("*.py"), root / "disk_fault.c", root / "gaps.txt"])
+            for f in sorted(
+                [*root.glob("*.py"), root / "disk_fault.c", root / "gaps.txt"]
+            )
         },
         selected=sorted(selected),
     )
@@ -204,6 +246,7 @@ def main():
     catalog_names.update(o.profile.get("commands", {}))
     catalog_names = {cmd for cmd in catalog_names if visible(o, cmd)}
     rows = list(coverage(set(inv.get("value", [])), results, catalog_names))
+    verify_files(o.modules)
     report(o, results, rows)
     summary = dict(
         cases=collections.Counter(r["status"] for r in results),
@@ -213,7 +256,11 @@ def main():
     )
     print(json.dumps(summary))
     (o.out / "summary.json").write_text(json.dumps(summary, indent=2))
-    hashes = {str(f.relative_to(o.out)): digest(f) for f in sorted(o.out.rglob("*")) if f.is_file()}
+    hashes = {
+        str(f.relative_to(o.out)): digest(f)
+        for f in sorted(o.out.rglob("*"))
+        if f.is_file()
+    }
     (o.out / "SHA256.json").write_text(json.dumps(hashes, indent=2))
     return int(not summary["unchanged"] or not any(r["exercised"] for r in results))
 

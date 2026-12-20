@@ -198,10 +198,6 @@ fn mix(mut v: u64) -> u64 {
     v ^ (v >> 31)
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Keep the benchmark backend inline without an extra allocation or indirection"
-)]
 enum Engine {
     Noop,
     Nazo(ByteStore),

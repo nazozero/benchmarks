@@ -67,6 +67,8 @@ def report(options, results, rows):
         [(options.label + " / cases", head, data), ("Commands", columns, rows)],
         dict(
             label=options.label,
+            lua=options.include_lua,
+            minimal=options.minimal,
             internal=options.include_internal,
             only=options.only,
             external=bool(external),

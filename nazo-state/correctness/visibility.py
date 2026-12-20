@@ -1,5 +1,7 @@
 """Public scope based on Redis 8.12.0 command metadata and private extension APIs."""
 
+from .features import SCRIPTING
+
 # src/commands/*.json: SYSCMD doc_flags or explicitly internal summaries.
 SYSTEM = frozenset(
     "DEBUG BITCONVERT BITROAROP PFDEBUG PFSELFTEST REPLCONF RESTORE-ASKING "
@@ -34,6 +36,8 @@ def deprecated(command, extra=()):
 
 
 def visible(options, cmd):
+    if not getattr(options, "include_lua", False) and cmd.upper().partition("|")[0] in SCRIPTING:
+        return False
     if deprecated(cmd, options.profile.get("deprecated_commands", ())):
         return False
     return options.include_internal or not internal(cmd, options.profile.get("internal_commands", ()))

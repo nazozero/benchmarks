@@ -322,17 +322,13 @@ impl Backend for Kevy {
     }
 }
 
-const PAIR: &[u8] =
-    b"local a=redis.call('INCRBY',KEYS[1],1);redis.call('INCRBY',KEYS[2],-1);return a";
 pub struct Server {
     child: Child,
     address: String,
-    script: Vec<u8>,
     configuration: Value,
 }
 pub struct ServerWorker {
     client: resp::Client,
-    script: Vec<u8>,
     ttl: Vec<u8>,
 }
 impl Server {
@@ -376,6 +372,11 @@ impl Server {
                 "--dir",
             ])
             .arg(path)
+            .args(
+                c.modules
+                    .iter()
+                    .flat_map(|path| ["--loadmodule", path.as_str()]),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone().map_err(err)?))
             .stderr(Stdio::from(log))
@@ -384,7 +385,6 @@ impl Server {
         let mut s = Self {
             child,
             address: format!("127.0.0.1:{port}"),
-            script: Vec::new(),
             configuration: Value::Null,
         };
         let until = Instant::now() + Duration::from_secs(15);
@@ -440,10 +440,6 @@ impl Server {
         }
         config.insert("server_info".into(), json!(info));
         s.configuration = Value::Object(config);
-        s.script = match client.execute(&[b"SCRIPT", b"LOAD", PAIR]).map_err(err)? {
-            resp::Reply::Bulk(b) => b.to_vec(),
-            _ => return Err("SCRIPT LOAD".into()),
-        };
         if initialize {
             let ttl = c.ttl_ms.to_string();
             for chunk in (0..d.keys.len()).collect::<Vec<_>>().chunks(256) {
@@ -558,20 +554,11 @@ impl Worker for ServerWorker {
                 )?;
                 Ok(v)
             }
-            Work::Tx2 => match self
+            Work::Tx2 => self
                 .client
-                .execute(&[
-                    b"EVALSHA",
-                    &self.script,
-                    b"2",
-                    &d.keys[i],
-                    &d.keys[(i + 1) % d.keys.len()],
-                ])
-                .map_err(err)?
-            {
-                resp::Reply::Integer(v) => Ok(v as u64),
-                r => Err(format!("invalid transaction reply {r:?}")),
-            },
+                .transfer(&d.keys[(i + 1) % d.keys.len()], &d.keys[i])
+                .map(|v| v as u64)
+                .map_err(err),
         }
     }
     fn batch(&mut self, d: &Data, indices: &[usize], write: bool, full: bool) -> Result<u64> {
@@ -595,7 +582,6 @@ impl Backend for Server {
     fn worker(&self, c: &Config) -> Result<ServerWorker> {
         Ok(ServerWorker {
             client: resp::Client::connect(&self.address).map_err(err)?,
-            script: self.script.clone(),
             ttl: c.ttl_ms.to_string().into_bytes(),
         })
     }

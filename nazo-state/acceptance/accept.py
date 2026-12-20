@@ -18,6 +18,10 @@ import tomllib
 import time
 
 HERE = Path(__file__).resolve().parent
+if __package__ in (None, ''):
+    sys.path.insert(0, str(HERE.parent))
+from correctness.features import arguments, modules, verify_files, verify_loaded
+
 ROOT = HERE.parents[2] / 'nazo-state'
 LOCK = Path('/tmp/nazo-state-round5-timing.lock')
 BINS = ('acceptance-closed', 'acceptance-open', 'acceptance-observer', 'acceptance-crash')
@@ -43,6 +47,7 @@ def sources():
     core = ROOT / 'crates/nazo-state'
     files = set((core / 'src').rglob('*.rs')) | set(HERE.rglob('*.rs'))
     files = {p for p in files if 'target' not in p.parts}
+    files.add(HERE.parent / 'correctness/features.py')
     files |= set(HERE.glob('*.py')) | {HERE / 'Cargo.toml', HERE / 'Cargo.lock', HERE / 'versions.json', HERE / 'criteria.json'}
     files |= {p for p in [core / 'Cargo.toml', ROOT / 'Cargo.toml', ROOT / 'Cargo.lock', ROOT / 'rust-toolchain.toml'] if p.exists()}
     return {str(p.relative_to(ROOT.parent)): sha(p) for p in sorted(files)}
@@ -192,6 +197,7 @@ def check_binding(plan, source_check=True):
     if source_check and sources() != plan['build']['sources']:
         raise RuntimeError('source inputs differ from frozen build receipt')
     for info in [*plan['build']['binaries'].values(), *plan['servers'].values()]:
+        verify_files(info.get('modules', {}))
         if sha(info['path']) != info['sha256']:
             raise RuntimeError(f'changed executable: {info["path"]}')
 
@@ -313,6 +319,7 @@ def plan(args):
         if not re.search(r'(?:^|\s)v='+re.escape(versions[name]['version'])+r'(?=\s|$)', version):
             raise RuntimeError(f'wrong {name} version: {version}')
         servers[name]={'path':str(path),'sha256':sha(path),'version_output':version,
+                       'modules':modules(path, name, getattr(args, name+'_module_dir', None)),
                        'expected_source':versions[name],
                        'source_attestation':'version+ELF bound; operator must retain source/build receipt'}
     if servers and args.suite != 'smoke':
@@ -347,7 +354,9 @@ def plan(args):
                   '--payload',str(row['payload']),'--sample-every','16','--seconds',str(row['seconds']),
                   '--warmup',str(row['warmup']),'--seed',str(row['seed']),'--pipeline',str(row['pipeline']),
                   '--io-threads',str(row['io_threads']),'--directory',str(run/'data')]
-            if row['engine'] in servers:argv+=['--server',servers[row['engine']]['path']]
+            if row['engine'] in servers:
+                server=servers[row['engine']]
+                argv+=['--server',server['path'],*arguments(server['modules'])]
         row['argv']=['taskset','-c',','.join(map(str,cpus)),*argv]
         row['timeout_seconds']=300+row['seconds']*3
     result={'schema':'acceptance-plan-v1','suite':args.suite,'smoke_only':args.suite in ['smoke','observer-smoke'],
@@ -445,6 +454,8 @@ def execute(row,plan,plan_sha):
                 '--bind','127.0.0.1','--port',str(port),'--save','','--protected-mode','yes',
                 '--daemonize','no','--appendonly','no','--io-threads','1','--maxmemory','0',
                 '--maxmemory-policy','noeviction','--dir',str(datadir)]
+            manifest=plan['servers'][row['engine']]['modules']
+            server_argv.extend(arguments(manifest))
             receipt['server_argv']=server_argv
             server=subprocess.Popen(server_argv,stdout=log,stderr=log,start_new_session=True)
             deadline=time.monotonic()+15
@@ -452,6 +463,7 @@ def execute(row,plan,plan_sha):
                 try:
                     info=resp(port,'INFO','server')
                     if f'process_id:{server.pid}\r\n' not in info:raise RuntimeError('port does not belong to spawned server')
+                    verify_loaded(server.pid, manifest)
                     receipt['server_info']=info
                     receipt['server_config']={k:resp(port,'CONFIG','GET',k)[1] for k in
                         ['appendonly','appendfsync','maxmemory','maxmemory-policy','io-threads']}
@@ -514,6 +526,7 @@ def main():
     q=sub.add_parser('plan');q.add_argument('--build',type=Path,required=True);q.add_argument('--output',type=Path,required=True)
     q.add_argument('--suite',choices=['compact','smoke','core','size','tuning','pipeline','durable','open','observer','observer-smoke'],required=True)
     q.add_argument('--cpus',required=True);q.add_argument('--redis',type=Path);q.add_argument('--valkey',type=Path)
+    q.add_argument('--redis-module-dir');q.add_argument('--valkey-module-dir')
     q.add_argument('--reference-build',type=Path)
     q.add_argument('--repetitions',type=int,default=5);q.set_defaults(call=plan)
     r=sub.add_parser('run');r.add_argument('--plan',type=Path,required=True);r.set_defaults(call=run)

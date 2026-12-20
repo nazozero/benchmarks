@@ -24,6 +24,7 @@ ENGINES = ("nazo", "kevy", "redis", "valkey")
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2] / 'nazo-state'
 from accept import sources, lock, check_binding
+from correctness.features import arguments, modules, verify_files
 
 
 def utc():
@@ -60,7 +61,7 @@ def stop_owned(child):
     return None
 
 
-def spawn_server(binary, directory, log_path):
+def spawn_server(binary, directory, log_path, manifest):
     # A startup port race cannot mutate another server: the helper checks INFO
     # process_id against this child before issuing any SET.
     port = fresh_port()
@@ -72,6 +73,8 @@ def spawn_server(binary, directory, log_path):
         "--no-appendfsync-on-rewrite", "no", "--auto-aof-rewrite-percentage", "0", "--maxmemory", "0",
         "--maxmemory-policy", "noeviction", "--dir", str(directory),
     ]
+    verify_files(manifest)
+    command.extend(arguments(manifest))
     with open(log_path, "wb") as log:
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log,
                                  stderr=subprocess.STDOUT, close_fds=True)
@@ -176,7 +179,7 @@ def run_case(args, engine, cut):
     try:
         if engine in ("redis", "valkey"):
             server, address, command = spawn_server(
-                getattr(args, engine), store_dir, case_dir / "server-before.log")
+                getattr(args, engine), store_dir, case_dir / "server-before.log", args.modules[engine])
             receipt["server_before"] = {"pid": server.pid, "command": command}
         command = helper_command(args, "writer", engine, store_dir, server, address)
         receipt["writer_command"] = command
@@ -193,7 +196,7 @@ def run_case(args, engine, cut):
         # manual sync occurs between the witnessed writes and the kill.
         if engine in ("redis", "valkey"):
             recovery_server, address, command = spawn_server(
-                getattr(args, engine), store_dir, case_dir / "server-reopen.log")
+                getattr(args, engine), store_dir, case_dir / "server-reopen.log", args.modules[engine])
             receipt["server_reopen"] = {"pid": recovery_server.pid, "command": command}
         command = helper_command(args, "recover", engine, store_dir,
                                  recovery_server, address, ledger_path)
@@ -255,6 +258,8 @@ def main():
     parser.add_argument("--smoke", action="store_true", help="one Nazo ACK17 functional case only")
     parser.add_argument("--redis", required=True, type=Path)
     parser.add_argument("--valkey", required=True, type=Path)
+    parser.add_argument("--redis-module-dir")
+    parser.add_argument("--valkey-module-dir")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--data-root", type=Path, default=HERE / "data")
     parser.add_argument("--timeout", type=float, default=120)
@@ -263,6 +268,8 @@ def main():
     for name in ("binary", "redis", "valkey", "out", "data_root"):
         setattr(args, name, getattr(args, name).resolve())
     engines = ("nazo",) if args.smoke else ENGINES
+    args.modules = {e: modules(getattr(args, e), e, getattr(args, e + "_module_dir"))
+                    for e in engines if e in ("redis", "valkey")}
     cuts = (17,) if args.smoke else CUTS
     build_receipt=json.loads(args.build.read_text())
     if digest(args.binary)!=build_receipt['binaries']['acceptance-crash']['sha256']:
@@ -298,7 +305,7 @@ def main():
             if not re.search(r'(?:^|\s)v='+re.escape(expected)+r'(?=\s|$)', version):
                 raise RuntimeError(f"unexpected {engine} version: {version}")
             summary["server_binaries"][engine] = {
-                "path": str(binary), "version": version, "sha256": digest(binary)}
+                "modules": args.modules.get(engine, {}), "path": str(binary), "version": version, "sha256": digest(binary)}
         try:
             summary["data_filesystem"] = subprocess.check_output(
                 ["findmnt", "-J", "-T", str(args.data_root)], text=True, timeout=10)
