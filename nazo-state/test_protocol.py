@@ -23,6 +23,35 @@ class Protocol(unittest.TestCase):
         with self.assertRaises(ValueError):
             order(list('abcd'), 6, 0)
 
+    def test_patterns(self):
+        cases = suite('patterns')
+        self.assertEqual(len(suite('compact')), 36)
+        self.assertEqual(len({c['name'] for c in cases}), 7)
+        self.assertEqual({c['pattern'] for c in cases}, {'S:S', 'Z:Z', 'G:G', 'R:R'})
+        case = cases[-1]
+        raw = {'configuration': dict(key_pattern='R:R', ratio='1:99', expiry_range='1:3'),
+               'ALL STATS': {'Gets': {'Count': 99, 'Hits/sec': 80}, 'Sets': {'Count': 1},
+                             'Totals': {'Count': 100, 'Ops/sec': 100, 'Misses/sec': 19,
+                                        'Time-Serie': {'0': {'Bytes RX': 80*71+20*5}}}}}
+        response_bytes(raw, case)
+        raw['ALL STATS']['Totals']['Misses/sec'] = 18
+        with self.assertRaises(ValueError):
+            response_bytes(raw, case)
+        self.assertEqual(score([dict(error='')], {}, case, 'ops_s'), 'descriptive_only')
+
+    def test_tls_profiles(self):
+        from types import SimpleNamespace
+        from correctness.profiles import applicability, preset, validate
+        for name in ('redis', 'valkey'):
+            spec = preset(name)
+            validate(spec)
+            self.assertIsNone(applicability(SimpleNamespace(engine=name, profile=spec), 'tls.hybrid'))
+        with self.assertRaises(ValueError):
+            validate({'tls': {'args': ['{port}']}})
+        for spec, status in [({}, 'UNVERIFIED'), ({'tls': False}, 'N/A')]:
+            options = SimpleNamespace(engine='resp', profile=spec)
+            self.assertEqual(applicability(options, 'tls.classic')[0], status)
+
     def test_specs(self):
         specs = suite('redis')
         self.assertEqual(len(specs), 3)

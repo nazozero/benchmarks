@@ -128,12 +128,45 @@ def verify(port, case, count=0):
         require(total == count, 'acknowledged count does not match stored increments')
 
 
-def metrics(raw):
+def verify_expiry(port, case, first_write):
+    # Pipeline bounded batches. A key may expire between GET and PTTL.
+    low, high = case['ttl']
+    start = time.monotonic()
+    live = 0
+    minimum, maximum = high*1000, 0
+    with socket.create_connection(('127.0.0.1', port), timeout=30) as sock, sock.makefile('rb') as f:
+        for base in range(1, case['keys']+1, 256):
+            keys = [f'memtier-{i}' for i in range(base, min(base+256, case['keys']+1))]
+            sock.sendall(b''.join(pack([op, k]) for k in keys for op in ('GET', 'PTTL')))
+            for _ in keys:
+                value, ttl = read(f), read(f)
+                if value is not None:
+                    require(value == b'x'*case['size'], 'bad TTL value')
+                if case['expiring'] and ttl == -2:
+                    continue
+                require(value is not None and 0 <= ttl <= high*1000, 'missing or invalid expiry')
+                live += 1
+                minimum, maximum = min(minimum, ttl), max(maximum, ttl)
+    require(live > 0 and minimum < maximum, 'no observable TTL variation')
+    if case['expiring']:
+        time.sleep(max(0, high+.1-(time.monotonic()-start)))
+        query(port, [(['EXISTS', f'memtier-{i}'], 0) for i in range(1, case['keys']+1)])
+        query(port, [(['DBSIZE'], 0)])
+    else:
+        require(minimum >= (low-(time.monotonic()-first_write)-.1)*1000,
+                'premature expiry')
+        query(port, [(['DBSIZE'], case['keys'])])
+    return dict(live=live, min_pttl_ms=minimum, max_pttl_ms=maximum)
+
+
+def metrics(raw, case=None):
     t = raw['ALL STATS']['Totals']
     runtime = raw['ALL STATS']['Runtime']
     require(runtime['Interrupted'] == 'false' and runtime['Unanswered requests'] == 0, 'not drained')
     require(not any(t.get(k) for k in ('Errors', 'Retry Attempts', 'Retried Ops')), 'retry')
     for key in ('Connection Errors', 'Misses/sec'):
+        if key == 'Misses/sec' and case and case.get('expiring'):
+            continue
         require(t[key] == 0, f'{key}: {t[key]}')
     pct = {float(k[1:]): v for k, v in t['Percentile Latencies'].items() if k.startswith('p')}
     count, rate = t['Count'], t['Ops/sec']
@@ -147,11 +180,24 @@ def metrics(raw):
 
 def response_bytes(raw, case):
     t = raw['ALL STATS']
+    if 'pattern' in case:
+        config = raw['configuration']
+        require(config['key_pattern'] == case['pattern'] and config['ratio'] == case['ratio'],
+                'unexpected memtier pattern or ratio')
+        if 'ttl' in case:
+            require(config['expiry_range'] == '%d:%d' % tuple(case['ttl']), 'unexpected TTL range')
     bulk = case['size'] + len(str(case['size'])) + 5
     count = t['Totals']['Count']
     if case['family'] == 'kv':
-        hits = t['Gets']['Count']
-        require(hits+t['Sets']['Count'] == count, 'unclassified operation')
+        gets = hits = t['Gets']['Count']
+        if case.get('expiring'):
+            elapsed = count / t['Totals']['Ops/sec']
+            misses = round(t['Totals']['Misses/sec'] * elapsed)
+            require(0 <= misses <= gets, 'invalid misses')
+            require(abs(t['Totals']['Misses/sec'] * elapsed - misses) < .2, 'miss count mismatch')
+            hits -= misses
+            require(abs(t['Gets']['Hits/sec'] * elapsed - hits) < .5, 'hit count mismatch')
+        require(gets+t['Sets']['Count'] == count, 'unclassified operation')
         expected = hits*bulk + (count-hits)*5
     elif case['family'] == 'nx':
         expected = 5 * count  # RESP2 nil bulk reply on existing keys
@@ -286,7 +332,7 @@ def window(plan, engine, case, out):
                 require(not re.search(r'error response|failed to|no reply|MISCONF|timeout:|connection refused',
                                       path.read_text(errors='replace'), re.I), 'client error')
                 raw = json.loads(dest.read_bytes())
-                result = metrics(raw)
+                result = metrics(raw, case)
                 response_bytes(raw, case)
                 if phase != 'preload':
                     require(duration*.98 <= result['elapsed'] <= duration*1.1+.05, 'wrong test duration')
@@ -298,14 +344,20 @@ def window(plan, engine, case, out):
             else:
                 query(port, records(case, True))
             verify(port, case)
+            if case.get('expiring'):
+                query(port, [(['EXPIRE', f'memtier-{i}', 1], 1) for i in range(1, case['keys']+1)])
             warm = case['args'].copy()
             warm[warm.index('--test-time')+1] = str(plan['warmup'])
+            first_write = time.monotonic()
             warm_count = run('warmup', warm, plan['warmup'])['completed']
             time.sleep(plan['settle'])
             check_owner(server, port, plan['server_cpus'])
             receipt = run('measure', case['args'], case['seconds'])
             check_owner(server, port, plan['server_cpus'])
-            verify(port, case, warm_count + receipt['completed'])
+            if 'ttl' in case:
+                receipt['expiry'] = verify_expiry(port, case, first_write)
+            else:
+                verify(port, case, warm_count + receipt['completed'])
             require(server.poll() is None, 'server died')
             return dict(receipt, server=argv, verified=case['keys'])
         finally:

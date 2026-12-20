@@ -21,6 +21,7 @@ from . import (  # noqa: F401
     storage,
     streams,
     topology_cases,
+    tls,
 )
 from .features import arguments, modules, verify_files
 from .harness import CASES, Unverified, server
@@ -66,6 +67,8 @@ def run_case(options, name, fn, targets):
     try:
         signal.alarm(options.deadline)
         factory = topology if getattr(fn, "needs_lab", False) else server
+        if getattr(fn, "tls_fixture", False):
+            factory = tls.tls_server
         with factory(options, folder, trace) as t:
             value = fn(t)
             if value is not None:
