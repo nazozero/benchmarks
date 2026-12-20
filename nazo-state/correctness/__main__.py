@@ -10,8 +10,20 @@ import time
 import traceback
 from pathlib import Path
 
-from . import blocking, commands, concurrency, extensions, pubsub, streams  # noqa: F401
+from . import (  # noqa: F401
+    blocking,
+    commands,
+    concurrency,
+    extensions,
+    pubsub,
+    remaining,
+    soak,
+    storage,
+    streams,
+    topology_cases,
+)
 from .harness import CASES, Unverified, server
+from .lab import topology
 from .wire import ReplyError, Trace
 
 
@@ -42,7 +54,8 @@ def run_case(options, name, fn, targets):
     result = dict(name=name, targets=sorted(targets), status="PASS")
     try:
         signal.alarm(options.deadline)
-        with server(options, folder, trace) as t:
+        factory = topology if getattr(fn, "needs_lab", False) else server
+        with factory(options, folder, trace) as t:
             value = fn(t)
             if value is not None:
                 result["value"] = value
@@ -100,9 +113,11 @@ def main():
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--seed", type=int, default=20261220)
     p.add_argument("--messages", type=int, default=256)
+    p.add_argument("--soak-seconds", type=int, default=300)
+    p.add_argument("--engine", choices=["auto", "nazo", "redis", "valkey"], default="auto")
     p.add_argument("--steps", type=int, default=500)
     p.add_argument("--timeout", type=float, default=5)
-    p.add_argument("--deadline", type=int, default=120, help="per case, seconds")
+    p.add_argument("--deadline", type=int, default=480, help="per case, seconds")
     p.add_argument("--only", action="append", default=[])
     p.add_argument("--require-complete", action="store_true")
     p.add_argument("argv", nargs=argparse.REMAINDER)
@@ -111,7 +126,7 @@ def main():
         o.argv.pop(0)
     if not o.argv or not Path(o.argv[0]).is_absolute() or "{port}" not in " ".join(o.argv):
         p.error("provide absolute foreground executable with {port}")
-    if o.messages < 4 or o.steps < 9 or min(o.timeout, o.deadline) <= 0:
+    if o.messages < 4 or o.steps < 9 or min(o.timeout, o.deadline, o.soak_seconds) <= 0:
         p.error("messages >=4, steps >=9, other limits positive")
     selected = {k: v for k, v in CASES.items() if not o.only or k.startswith(tuple(o.only))}
     if not selected or (o.only and o.require_complete):
@@ -123,7 +138,10 @@ def main():
         vars(o),
         out=str(o.out),
         binary_sha256=digest(binary),
-        sources={f.name: digest(f) for f in sorted(root.glob("*.py"))},
+        sources={
+            f.name: digest(f)
+            for f in sorted([*root.glob("*.py"), root / "disk_fault.c", root / "gaps.txt"])
+        },
         selected=sorted(selected),
     )
     catalog = root / "catalog.txt"

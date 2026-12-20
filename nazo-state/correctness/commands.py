@@ -9,6 +9,9 @@ from .wire import ReplyError, eq
 
 def scenario(name, *checks):
     names = {q.split()[0] for q, _ in checks}
+    for q, _ in checks:
+        if q.split()[0] in ("CLIENT", "HIMPORT"):
+            names.add("|".join(q.split()[:2]))
 
     @case("command." + name, " ".join(sorted(names)))
     def check(t):

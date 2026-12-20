@@ -27,7 +27,11 @@ def audit(folder, binary):
     plan = json.loads((folder / "plan.json").read_bytes())
     require(plan["binary_sha256"] == digest(binary), "different executable")
     require(json.loads((folder / "summary.json").read_bytes())["unchanged"], "changed during run")
-    require(plan["sources"] == {f.name: digest(f) for f in root.glob("*.py")}, "suite changed")
+    require(
+        plan["sources"]
+        == {f.name: digest(f) for f in [*root.glob("*.py"), root / "disk_fault.c", root / "gaps.txt"]},
+        "suite changed",
+    )
     catalog = root / "catalog.txt"
     require(digest(catalog) == plan["catalog_sha256"], "catalog changed")
     require(plan["selected"] == sorted(CASES), "partial campaign")
@@ -49,7 +53,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--scope", choices=["compact", "async", "all"], default="compact")
+    parser.add_argument(
+        "--scope", choices=["compact", "async", "topology", "storage", "all"], default="compact"
+    )
     parser.add_argument("--require", nargs="+", default=[])
     args = parser.parse_args()
     results, statuses = audit(args.folder, args.binary)
@@ -65,12 +71,21 @@ def main():
         if v["status"] != "PASS"
         and (
             args.scope == "all"
+            or args.scope == "storage"
+            and k.startswith("storage.")
+            or args.scope == "topology"
+            and k.startswith(("replication.", "cluster.", "sentinel."))
             or args.scope == "async"
-            and k.startswith(("stream.", "blocking.", "pubsub."))
+            and k.startswith(("stream.", "blocking.", "pubsub.", "soak."))
             or args.scope == "compact"
             and k.startswith(("model.", "concurrent.", "transaction."))
         )
     }
+    if (
+        args.scope in ("async", "all")
+        and results["soak.subscriber"].get("value", {}).get("seconds", 0) < 300
+    ):
+        failures.setdefault("soak.subscriber", "SHORT_RUN")
     print(json.dumps(dict(scope=args.scope, commands=blocked, cases=failures), indent=2))
     return int(bool(blocked or failures))
 

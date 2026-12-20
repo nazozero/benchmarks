@@ -52,3 +52,8 @@ class SuiteTests(unittest.TestCase):
             ).split()
         )
         self.assertEqual((critical | set(COMPACT)) - targets, set())
+
+    def test_gap_inventory(self):
+        gaps = set(Path(__file__).with_name("gaps.txt").read_text().split())
+        self.assertEqual(len(gaps), 302)
+        self.assertFalse(gaps - set.union(*(v[1] for v in CASES.values())))
