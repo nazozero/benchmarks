@@ -59,7 +59,52 @@ def local(name, family, clients, pipe, size, keys, seconds):
                 pipeline=pipe, args=args, preload=[])
 
 
+COMPACT_WARMUP = 1
+COMPACT_SETTLE = 0.1
+COMPACT_SECONDS = 2
+COLLECTIONS = (
+    ('hash', 'HGET __key__ f'), ('hash', 'HSET __key__ f __data__'),
+    ('set', 'SISMEMBER __key__ f'), ('zset', 'ZSCORE __key__ f'),
+    ('list', 'LINDEX __key__ 0'), ('stream', 'XRANGE __key__ - + COUNT 1'),
+)
+
+
+def compact():
+    def case(op, family='kv', clients=4, pipe=16, size=64, keys=8192):
+        return local(op, family, clients, pipe, size, keys, COMPACT_SECONDS)
+
+    for clients, pipe in ((1, 1), (4, 1), (4, 16), (4, 64)):
+        for op in ('get', 'set', 'mix'):
+            yield case(op, clients=clients, pipe=pipe)
+    for size in (4096, 16384, 524288):
+        for op in ('get', 'set'):
+            yield case(op, size=size, keys=min(8192, (64 << 20) // size))
+    for op in ('get', 'set', 'mix'):
+        yield case(op, keys=16)
+    for family, command in COLLECTIONS:
+        yield case(command, family)
+    for fields in (8, 512, 4096):
+        row = case('HINCRBY __key__ f 1', 'field', size=13, keys=4)
+        row['fields'] = fields
+        row['name'] += f'-n{fields}'
+        yield row
+    for clients, pipe in ((1, 1), (4, 16)):
+        yield case('INCR __key__', 'counter', clients, pipe, size=13)
+    for size in (64, 524288):
+        yield case('SET __key__ __data__ NX', 'nx', size=size,
+                   keys=min(8192, (64 << 20) // size))
+    for width in (4, 16):
+        # One random key and a fixed, explicitly disclosed hot suffix.
+        command = 'MGET __key__ ' + ' '.join(f'memtier-{i}' for i in range(1, width))
+        row = case(command, 'batch')
+        row['width'] = width
+        row['name'] += f'-w{width}'
+        yield row
+
+
 def suite(profile):
+    if profile == 'compact':
+        return list(compact())
     if profile == 'redis':
         return list(upstream())
     if profile == 'mutations':
@@ -79,10 +124,7 @@ def suite(profile):
                     cases.append(local(op, 'kv', c, p, size, 256 if smoke else
                                        min(1000000, 67108864//size), 1 if smoke else 30))
     if profile != 'core':
-        for family, command in [
-            ('hash', 'HGET __key__ f'), ('hash', 'HSET __key__ f __data__'),
-            ('set', 'SISMEMBER __key__ f'), ('zset', 'ZSCORE __key__ f'),
-            ('list', 'LINDEX __key__ 0'), ('stream', 'XRANGE __key__ - + COUNT 1')]:
+        for family, command in COLLECTIONS:
             cases.append(local(command, family, 4, 16, 64, 256 if smoke else 65536, 1 if smoke else 30))
     if smoke:
         cases.extend([local('INCR __key__', 'counter', 4, 16, 13, 256, 1),

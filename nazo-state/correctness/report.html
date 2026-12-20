@@ -1,0 +1,859 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+  />
+  <title>RESP · 正确性验证报告</title>
+  <style>
+    :root {
+      --ink: #162841;
+      --muted: #5c7086;
+      --line: #e1e7ee;
+      --accent: #087a68;
+      --sans:
+        Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft Yahei", sans-serif;
+      --mono: "SFMono-Regular", Consolas, monospace;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f2f5f9;
+      color: var(--ink);
+      font: 14px/1.55 var(--sans);
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+    }
+    button,
+    select {
+      cursor: pointer;
+    }
+    button {
+      border: 0;
+      background: transparent;
+    }
+    button:focus-visible,
+    select:focus-visible,
+    input:focus-visible {
+      outline: 3px solid #60c7b1;
+      outline-offset: 1px;
+    }
+    main,
+    .wrap {
+      width: min(1280px, 92%);
+      margin: auto;
+    }
+    header {
+      background: radial-gradient(ellipse at 92% 4%, #1d4952, transparent 55%), #0d2035;
+      color: white;
+      padding: 22px 0 64px;
+    }
+    .top,
+    .title,
+    .tools,
+    .flex,
+    .foot,
+    nav,
+    .cardhead {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      font: 700 15px var(--mono);
+      letter-spacing: 1.8px;
+    }
+    .brand svg {
+      width: 32px;
+    }
+    .tag {
+      border: 1px solid #6f969d66;
+      color: #c1eee4;
+      border-radius: 30px;
+      padding: 5px 13px;
+      font-size: 12px;
+    }
+    .title {
+      margin-top: 28px;
+      align-items: end;
+    }
+    h1 {
+      font-size: clamp(24px, 3vw, 35px);
+      line-height: 1.25;
+      margin: 0 0 10px;
+      letter-spacing: -0.6px;
+    }
+    .title p {
+      margin: 0;
+      color: #bfd0de;
+    }
+    .intro {
+      max-width: 820px;
+    }
+    .action {
+      color: white;
+      border: 1px solid #ffffff50;
+      padding: 9px 16px;
+      border-radius: 9px;
+      white-space: nowrap;
+    }
+    .action:hover {
+      background: #ffffff12;
+    }
+    #cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr));
+      gap: 14px;
+      margin-top: -37px;
+    }
+    .card,
+    .board,
+    .notes {
+      background: white;
+      border: 1px solid var(--line);
+      box-shadow: 0 3px 8px #18395805;
+      border-radius: 15px;
+    }
+    .card {
+      padding: 19px 21px;
+      text-align: left;
+      min-width: 0;
+    }
+    .cardhead {
+      font-weight: 650;
+      font-size: 16px;
+      overflow-wrap: anywhere;
+    }
+    .cardhead small {
+      font: 11px var(--mono);
+      color: var(--muted);
+      letter-spacing: 0.6px;
+    }
+    .score {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      margin: 11px 0 9px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .score b {
+      font: 650 33px/1.2 var(--sans);
+      color: var(--ink);
+      letter-spacing: -1px;
+    }
+    .bar {
+      display: flex;
+      height: 7px;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #e5eaf1;
+      gap: 1px;
+    }
+    .bar i {
+      min-width: 2px;
+    }
+    .caption {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px 14px;
+      margin-top: 13px;
+      font-size: 12px;
+      color: #475b72;
+    }
+    .dot:before,
+    .pill:before {
+      content: "";
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--tone);
+      margin-right: 6px;
+      vertical-align: 1px;
+    }
+    .notes {
+      margin: 15px 0;
+      padding: 13px 18px;
+      font-size: 13px;
+      color: #425a71;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .notes b {
+      color: var(--accent);
+      white-space: nowrap;
+    }
+    .board {
+      margin: 18px 0;
+      overflow: hidden;
+    }
+    nav {
+      justify-content: flex-start;
+      padding: 0 20px;
+      border-bottom: 1px solid var(--line);
+      gap: 24px;
+      overflow: auto;
+    }
+    nav button {
+      white-space: nowrap;
+      padding: 17px 0 14px;
+      border-bottom: 3px solid transparent;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    nav button[aria-selected="true"] {
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+    nav small {
+      background: #f0f4f7;
+      padding: 2px 6px;
+      margin-left: 6px;
+      border-radius: 5px;
+      font: 12px var(--mono);
+    }
+    .tools {
+      padding: 16px 20px;
+      flex-wrap: wrap;
+      justify-content: flex-start;
+    }
+    input,
+    select,
+    .secondary {
+      height: 38px;
+      padding: 0 12px;
+      background: white;
+      border: 1px solid #d6dee7;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    input {
+      background: #f7f9fc;
+      min-width: 200px;
+      flex: 1;
+      max-width: 390px;
+    }
+    select {
+      max-width: 205px;
+    }
+    .secondary:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .secondary[aria-pressed="true"] {
+      background: #e2f5ef;
+      color: #086b5c;
+      border-color: #70b8ac;
+    }
+    #count {
+      margin-left: auto;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .scroll {
+      overflow: auto;
+      max-height: 70vh;
+    }
+    table {
+      border-collapse: separate;
+      border-spacing: 0;
+      width: 100%;
+      text-align: left;
+      white-space: nowrap;
+      font-size: 13px;
+    }
+    td,
+    th {
+      padding: 13px 18px;
+      border-bottom: 1px solid #edf0f4;
+      background: white;
+    }
+    th {
+      background: #f5f8fb;
+      color: #506079;
+      font-weight: 600;
+      position: sticky;
+      top: 0;
+      z-index: 2;
+    }
+    td:first-child,
+    th:first-child {
+      position: sticky;
+      left: 0;
+      z-index: 1;
+      box-shadow: 1px 0 #eef2f5;
+    }
+    th:first-child {
+      z-index: 3;
+    }
+    td:first-child {
+      font: 600 13px var(--mono);
+      color: #243d55;
+      max-width: 340px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      min-width: 170px;
+    }
+    td:not(:first-child) {
+      max-width: 290px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    tbody tr {
+      cursor: pointer;
+    }
+    tbody tr:hover td,
+    tbody tr:focus td {
+      background: #eff8f7;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      font-size: 12px;
+      border-radius: 7px;
+      font-weight: 600;
+      padding: 4px 9px;
+      color: var(--fg);
+      background: var(--bg);
+    }
+    .more {
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .foot {
+      font-size: 12px;
+      padding: 14px 18px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+    .foot .secondary {
+      height: 30px;
+    }
+    .foot button:disabled {
+      cursor: default;
+      opacity: 0.45;
+    }
+    footer {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 4px 2px 35px;
+    }
+    dialog {
+      width: min(580px, 94vw);
+      border: 0;
+      border-radius: 16px;
+      color: var(--ink);
+      padding: 25px;
+      box-shadow: 0 22px 60px #07182f30;
+    }
+    dialog::backdrop {
+      background: #0c1a2e70;
+    }
+    dialog h2 {
+      font-size: 19px;
+      overflow-wrap: anywhere;
+      margin: 0;
+    }
+    dialog h3 {
+      font-size: 13px;
+      margin: 18px 0 5px;
+    }
+    dialog p {
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+      font-size: 13px;
+      color: #425a71;
+      margin: 5px 0;
+    }
+    dialog .flex {
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--line);
+    }
+    dialog a {
+      color: var(--accent);
+    }
+    @media (max-width: 740px) {
+      header {
+        padding-top: 15px;
+      }
+      .title {
+        align-items: start;
+        flex-direction: column;
+        margin-top: 20px;
+      }
+      .title p,
+      .action {
+        font-size: 12px;
+      }
+      .action {
+        padding: 6px 10px;
+      }
+      #cards {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      #cards .card:only-child {
+        grid-column: 1/-1;
+      }
+      .card {
+        padding: 12px;
+      }
+      .cardhead {
+        font-size: 14px;
+      }
+      .cardhead small {
+        display: none;
+      }
+      .caption {
+        gap: 3px 8px;
+        font-size: 11px;
+      }
+      .score {
+        flex-wrap: wrap;
+        gap: 4px;
+        margin: 6px 0;
+      }
+      .score b {
+        font-size: 25px;
+      }
+      nav {
+        gap: 17px;
+        padding: 0 12px;
+      }
+      .tools {
+        padding: 12px;
+        gap: 8px;
+      }
+      .tools input {
+        max-width: none;
+        flex: 1 0 100%;
+      }
+      select {
+        max-width: 47%;
+      }
+      .notes {
+        display: block;
+        font-size: 12px;
+        padding: 12px;
+      }
+      .notes b {
+        display: block;
+        margin-bottom: 3px;
+      }
+      td,
+      th {
+        padding: 11px 10px;
+      }
+      td:first-child,
+      th:first-child {
+        min-width: 134px;
+        max-width: 148px;
+        font-size: 12px;
+      }
+      .brand {
+        font-size: 13px;
+      }
+      .foot {
+        padding: 12px;
+      }
+      #count {
+        margin: 0;
+      }
+    }
+  </style>
+  <header>
+    <div class="wrap">
+      <div class="top">
+        <div class="brand">
+          <svg
+            viewBox="0 0 32 32"
+            fill="none"
+            stroke="#6ce3bd"
+            stroke-width="2.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M3 9 16 2 29 9 16 16Z M3 16l13 7 13-7 M3 23l13 7 13-7" /></svg
+          >RESP / VERIFY
+        </div>
+        <span class="tag" id="scope"></span>
+      </div>
+      <div class="title">
+        <div class="intro">
+          <h1 id="title"></h1>
+          <p id="sub"></p>
+        </div>
+        <button class="action" id="method">验证方法与状态说明 ↗</button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <noscript>请启用本地 JavaScript，或直接查看同目录的 cases.csv 和 coverage.csv。</noscript>
+    <section id="cards"></section>
+    <div class="notes"><b>阅读提示</b><span id="note"></span></div>
+    <section class="board">
+      <nav id="tabs" aria-label="报告视图"></nav>
+      <div class="tools">
+        <input type="search" id="q" placeholder="搜索命令、用例或错误信息…" aria-label="搜索" /><select
+          id="status"
+          aria-label="验证状态"
+        ></select
+        ><select id="group" aria-label="测试组"></select
+        ><button class="secondary" id="diff" aria-pressed="false">只看差异</button
+        ><button class="secondary" id="clear">重置</button><span id="count" aria-live="polite"></span>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="foot">
+        <span>点击行查看完整记录</span>
+        <div class="flex">
+          <button class="secondary" id="prev">上一页</button><span id="page"></span
+          ><button class="secondary" id="next">下一页</button>
+        </div>
+      </div>
+    </section>
+    <footer>RESP VERIFY · 离线报告　所有筛选均在本地运行。原始证据与文件摘要见同次运行目录。</footer>
+  </main>
+  <dialog>
+    <div class="flex">
+      <h2></h2>
+      <button class="secondary" id="close">关闭 ✕</button>
+    </div>
+    <div id="body"></div>
+  </dialog>
+  <script type="application/json" id="payload">
+    @@DATA@@
+  </script>
+  <script>
+    "use strict";
+    const $ = (s) => document.querySelector(s),
+      el = (tag, txt, cls) => {
+        const a = document.createElement(tag);
+        if (txt != null) a.textContent = txt;
+        if (cls) a.className = cls;
+        return a;
+      };
+    const { sections, meta } = JSON.parse($("#payload").textContent),
+      multi = sections[0][0] === "Runs",
+      native = sections[0][0] === "Native API";
+    const states = {
+      PASS: ["通过", "#139a80", "#076853", "#e0f6ed", "用例的全部断言成立，目标请求已发出。"],
+      FAIL: ["不符", "#dc5361", "#aa253a", "#ffe8ec", "实际结果与预期不同，须结合语义与错误详情复核。"],
+      ERROR: ["异常", "#b24483", "#972b68", "#fbe8f5", "运行、启动或超时异常，不能直接归因于数据库。"],
+      PARTIAL: ["部分通过", "#5477cc", "#3658a7", "#eaf0ff", "同一指令在部分用例中通过。"],
+      REVIEW: ["待复核", "#9562c5", "#773bac", "#f4ebff", "复合用例未完成，尚不能定位到单一指令。"],
+      REJECTED: ["被拒绝", "#e1a034", "#955308", "#fff2d9", "服务端返回错误，请核对参数、权限和功能条件。"],
+      UNSUPPORTED: ["不支持", "#8798b1", "#465f80", "#edf1f7", "服务端返回未知命令或子命令等错误。"],
+      UNVERIFIED: ["未验证", "#7c8999", "#465a70", "#eef2f6", "缺少验证条件或无法独立观测。"],
+      UNTESTED: ["未触达", "#9eaabb", "#526379", "#f2f4f8", "没有可确认的目标发送记录。"],
+      EXTERNAL: [
+        "外部服务",
+        "#2687b7",
+        "#186389",
+        "#dff3fc",
+        "此命令由外部 Sentinel 执行，不归属于数据库自身。",
+      ],
+      "N/A": ["不适用", "#c4ccd7", "#526379", "#f2f4f8", "当前架构或配置不适用。"],
+      "NOT RUN": ["未运行", "#c4ccd7", "#526379", "#f2f4f8", "此次运行没有该行记录。"],
+    };
+    const labels = {
+      case: "用例",
+      command: "命令",
+      status: "结果",
+      seconds: "耗时 / 秒",
+      reason: "原因",
+      targets: "测试目标",
+      exercised: "已发送",
+      context: "执行环境",
+      observations: "观测值",
+      declared: "服务端声明",
+      planned: "计划",
+      reached: "已发送",
+      passed: "通过",
+      open_cases: "关联项",
+      profile: "配置声明",
+      observation: "备注",
+      Observation: "持久化行为",
+      Details: "详情",
+      Adapter: "适配",
+      Name: "服务",
+      Steps: "步数",
+      "Soak (s)": "慢读配置 / 秒",
+      "External Sentinel": "外部 Sentinel",
+    };
+    const title = (h) => (Object.hasOwn(labels, h) ? labels[h] : h);
+    const isState = (v) => Object.hasOwn(states, v);
+    const pretty = (x) =>
+      new Map([
+        ["nazo", "Nazo-State"],
+        ["redis", "Redis"],
+        ["valkey", "Valkey"],
+      ]).get(x) || x;
+    const tabs = sections.map(([name, head, rows]) => ({ name, head, rows, kind: head[0] }));
+    const main = tabs.find((t) => t.kind === "case"),
+      names = multi ? main.head.slice(1, -1) : [meta.label || "Native API"];
+    const tabName = (t) =>
+      ({ case: "用例", command: "命令", Observation: "持久化", Name: "运行信息" })[t.kind] || t.name;
+    const entries = (t) =>
+      multi
+        ? t.kind === "case" || t.kind === "command"
+          ? t.head.slice(1, -1)
+          : t.kind === "Observation"
+            ? t.head.slice(1)
+            : []
+        : ["status"];
+    const values = (t, r) => entries(t).map((_, i) => r[i + 1]);
+    const tone = (n, k) => {
+      const [, dot, fg, bg] = states[k];
+      n.style.cssText = "--tone:" + dot + ";--fg:" + fg + ";--bg:" + bg;
+      return n;
+    };
+    const pill = (k) => {
+      let a = tone(el("span", states[k][0], "pill"), k);
+      a.title = k + " · " + states[k][4];
+      return a;
+    };
+    $("#scope").textContent = native ? "嵌入式 API" : meta.internal ? "包含内部指令" : "公开命令";
+    $("#title").textContent = multi
+      ? "RESP 正确性对照"
+      : native
+        ? "嵌入式正确性验证"
+        : pretty(names[0]) + " · RESP 正确性验证";
+    $("#sub").textContent =
+      (multi ? names.length + " 个服务 · " : "") +
+      main.rows.length +
+      " 项用例 · " +
+      (meta.only?.length ? "选定范围" : "本次运行") +
+      " · 各项独立呈现";
+    $("#note").textContent =
+      (meta.external ? "外部 Sentinel 的管理命令仅代表外部服务，切换用例验证联动。 " : "") +
+      (native
+        ? "嵌入式结果独立于 RESP 测试。"
+        : "通过仅对应已执行的断言。故障恢复请同时查看写入回复、同步结果和重启后的实测值。");
+    for (let j = 0; j < names.length; j++) {
+      const card = el("article", null, "card"),
+        head = el("div", null, "cardhead"),
+        score = el("div", null, "score"),
+        bar = el("div", null, "bar"),
+        cap = el("div", null, "caption");
+      const counts = {};
+      for (const r of main.rows) {
+        let k = r[j + 1];
+        counts[k] = (counts[k] || 0) + 1;
+      }
+      head.append(el("span", pretty(names[j])), el("small", "0" + (j + 1) + " / CASES"));
+      score.append(el("b", counts.PASS || 0), el("span", "项通过"));
+      for (const [k, v] of Object.entries(states)) {
+        let n = counts[k];
+        if (!n) continue;
+        let i = el("i");
+        i.style.flex = n;
+        i.style.background = v[1];
+        i.title = v[0] + " " + n;
+        bar.append(i);
+        if (k !== "PASS") cap.append(tone(el("span", v[0] + " " + n, "dot"), k));
+      }
+      if (!cap.childNodes.length) cap.append(el("span", "所选用例全部通过"));
+      card.append(head, score, bar, cap);
+      $("#cards").append(card);
+    }
+    let current = main,
+      page = 0,
+      diff = false,
+      limit = 40;
+    const dialog = $("dialog");
+    function formatValue(v) {
+      if (typeof v === "boolean") return v ? "是" : "否";
+      if (typeof v !== "string") return String(v);
+      return v.replaceAll(" · ", "\n").replaceAll("external Sentinel", "外部 Sentinel");
+    }
+    function show(name, pairs) {
+      $("h2").textContent = name;
+      $("#body").replaceChildren();
+      for (let [k, v] of pairs) {
+        if (v === "" || v == null) continue;
+        $("#body").append(el("h3", title(k)), isState(v) ? pill(v) : el("p", formatValue(v)));
+      }
+      dialog.showModal();
+    }
+    $("#close").onclick = () => dialog.close();
+    $("#method").onclick = () =>
+      show("验证方法与状态说明", [
+        [
+          "范围",
+          native
+            ? "直接调用嵌入式 API，检查返回字节和最终状态。"
+            : "参照 Redis 8.12.0 命令语义与 RESP2 / RESP3 规范。命令声明只作参考。用例和命令分别统计，未对所有选项组合做穷举测试。",
+        ],
+        ["运行条件", meta.only?.join("、") || "按运行计划执行"],
+        [
+          "如何判读",
+          "红色表示断言不符。可用性、语义、故障恢复独立判读。组合用例中的其他指令不自动归为失败。不同服务的适用项不同，不按通过数排名。",
+        ],
+        [
+          "覆盖范围",
+          meta.internal
+            ? "此报告包含内部测试。"
+            : "排除废弃命令，默认排除系统内部命令、私有扩展及节点间协议。公开的运维命令仍可见。",
+        ],
+        [
+          "证据边界",
+          "本报告是复现实验记录，不代表上游认证。结果基于给定的配置、用例与样本。进程崩溃测试无法模拟物理掉电。",
+        ],
+        ["可执行文件 SHA-256", meta.sha],
+        ...Object.entries(states).map(([k, v]) => [v[0] + " · " + k, v[4]]),
+      ]);
+    $("#method").addEventListener("click", () => {
+      if (native) return;
+      $("#body").append(el("h3", "规范及参考测试"));
+      for (const [name, url] of [
+        ["Redis · RESP 协议", "https://redis.io/docs/latest/develop/reference/protocol-spec/"],
+        ["Redis · Pub/Sub 投递语义", "https://redis.io/docs/latest/develop/pubsub/"],
+        ["Redis · WAITAOF", "https://redis.io/docs/latest/commands/waitaof/"],
+        [
+          "Redis 8.12.0 · Stream 消费组测试",
+          "https://github.com/redis/redis/blob/8.12.0/tests/unit/type/stream-cgroups.tcl",
+        ],
+      ]) {
+        const a = el("a", name + " ↗");
+        a.href = url;
+        a.target = "_blank";
+        a.rel = "noreferrer";
+        $("#body").append(a, el("br"));
+      }
+    });
+    function category(t, r) {
+      return t.kind === "case"
+        ? r[0].split(".")[0]
+        : t.kind === "command"
+          ? r[0].split(/[.|]/)[0].slice(0, 1)
+          : "";
+    }
+    function reset() {
+      page = 0;
+      diff = false;
+      $("#q").value = "";
+      const a = $("#status"),
+        b = $("#group");
+      a.replaceChildren(new Option("全部状态", ""));
+      b.replaceChildren(new Option(current.kind === "case" ? "全部测试组" : "命令首字母", ""));
+      let keys = new Set(current.rows.flatMap((r) => values(current, r)));
+      for (const [k, v] of Object.entries(states)) if (keys.has(k)) a.add(new Option(v[0] + " · " + k, k));
+      for (const k of [...new Set(current.rows.map((r) => category(current, r)))].sort())
+        if (k) b.add(new Option(k, k));
+      b.hidden = b.length < 3;
+      a.hidden = !keys.size;
+      $("#diff").hidden = !multi || !keys.size;
+      draw();
+    }
+    function draw() {
+      const t = current,
+        query = $("#q").value.toLowerCase().trim(),
+        s = $("#status").value,
+        g = $("#group").value;
+      $("#diff").setAttribute("aria-pressed", diff);
+      const data = t.rows.filter(
+        (r) =>
+          (!g || category(t, r) === g) &&
+          (!s || values(t, r).includes(s)) &&
+          (!diff || new Set(values(t, r)).size > 1) &&
+          (!query || r.join(" ").toLowerCase().includes(query)),
+      );
+      const cols = t.head
+        .map((_, i) => i)
+        .filter((i) => (multi ? t.head[i] !== "Details" : i < (t.kind === "case" ? 3 : 6)));
+      const h = el("tr");
+      for (const i of cols) h.append(el("th", pretty(title(t.head[i]))));
+      h.append(el("th", ""));
+      $("thead").replaceChildren(h);
+      $("tbody").replaceChildren();
+      for (const r of data.slice(page * limit, (page + 1) * limit)) {
+        let tr = el("tr");
+        tr.tabIndex = 0;
+        tr.onclick = () =>
+          show(
+            r[0],
+            t.head.slice(1).map((k, i) => [pretty(k), r[i + 1]]),
+          );
+        tr.onkeydown = (e) => {
+          if (e.key === "Enter") tr.click();
+        };
+        for (const i of cols) {
+          let td = el("td"),
+            v = r[i];
+          if (isState(v)) td.append(pill(v));
+          else td.textContent = v === true ? "是" : v === false ? "否" : v;
+          tr.append(td);
+        }
+        tr.append(el("td", "详情 ›", "more"));
+        $("tbody").append(tr);
+      }
+      const pages = Math.max(1, Math.ceil(data.length / limit));
+      $("#count").textContent = data.length + " / " + t.rows.length + " 条";
+      $("#page").textContent = page + 1 + " / " + pages;
+      $("#prev").disabled = !page;
+      $("#next").disabled = page + 1 >= pages;
+      $(".scroll").scrollTop = 0;
+      if (!data.length) {
+        let td = el("td", "没有匹配的记录，请调整筛选条件。");
+        td.colSpan = cols.length + 1;
+        let row = el("tr");
+        row.append(td);
+        $("tbody").append(row);
+      }
+    }
+    for (const t of [
+      main,
+      ...tabs.filter((t) => t !== main && t.kind !== "Name" && t.rows.length),
+      ...tabs.filter((t) => t.kind === "Name"),
+    ]) {
+      let btn = el("button", tabName(t));
+      btn.append(el("small", t.rows.length));
+      btn.setAttribute("aria-selected", t === main);
+      btn.onclick = () => {
+        current = t;
+        for (const b of $("nav").children) b.setAttribute("aria-selected", b === btn);
+        reset();
+      };
+      $("#tabs").append(btn);
+    }
+    for (const k of ["q", "status", "group"])
+      $("#" + k).oninput = () => {
+        page = 0;
+        draw();
+      };
+    $("#clear").onclick = reset;
+    $("#diff").onclick = () => {
+      diff = !diff;
+      page = 0;
+      draw();
+    };
+    $("#prev").onclick = () => {
+      page--;
+      draw();
+    };
+    $("#next").onclick = () => {
+      page++;
+      draw();
+    };
+    reset();
+  </script>
+</html>

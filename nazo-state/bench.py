@@ -10,7 +10,7 @@ import time
 import traceback
 
 from measure import cpu_groups, require, window
-from suite import CLIENT, ROOT, canonical, digest, order, suite
+from suite import COMPACT_SETTLE, COMPACT_WARMUP, CLIENT, ROOT, canonical, digest, order, suite
 
 
 def write(path, obj):
@@ -37,6 +37,8 @@ def host(cpus):
 def freeze(cfg, draft=False):
     cfg = json.loads(canonical(cfg))
     smoke = cfg['profile'] == 'smoke'
+    if cfg['profile'] == 'compact':
+        require(cfg['contract'] == 'memory', 'compact requires memory')
     cases = suite(cfg['profile'])
     require(cases and len({c['name'] for c in cases}) == len(cases), 'missing or duplicate workloads')
     client = cfg['client_cpus']
@@ -80,6 +82,8 @@ def freeze(cfg, draft=False):
         cfg['review'] = evidence
     cfg.update(host=machine, source=source(), cases=cases, warmup=1 if smoke else 5,
                settle=.1 if smoke else 2)
+    if cfg['profile'] == 'compact':
+        cfg.update(warmup=COMPACT_WARMUP, settle=COMPACT_SETTLE)
     if smoke:
         cfg['rounds'] = 2*(len(engines)+1)
     cfg['schedule'] = {c['name']: order([*engines, 'AA'], cfg['rounds'],

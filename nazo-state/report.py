@@ -5,7 +5,7 @@ import math
 from statistics import median
 
 from measure import metrics, require, response_bytes
-from suite import digest, order, suite
+from suite import COMPACT_SETTLE, COMPACT_WARMUP, digest, order, suite
 
 METRICS = ('ops_s', 'cpu_us', 'p99_us', 'p999_us', 'Pss', 'Pss_Anon', 'Pss_File')
 
@@ -82,6 +82,9 @@ def report(root, checksum, output):
     require(plan['source'] == source(), 'use original tool revision')
     require(json.loads((root/'SHA256.json').read_bytes()) == inventory(root), 'edited receipts')
     require(plan['cases'] == suite(plan['profile']), 'workload changed')
+    if plan['profile'] == 'compact':
+        require(plan['contract'] == 'memory' and plan['warmup'] == COMPACT_WARMUP
+                and plan['settle'] == COMPACT_SETTLE, 'compact protocol changed')
     if plan['profile'] != 'smoke':
         require(plan['review']['engines'] == plan['engines'] and
                 plan['review']['contract'] == plan['contract'], 'review mismatch')

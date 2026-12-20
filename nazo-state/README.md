@@ -1,5 +1,7 @@
 # Nazo-State 跨库基准
 
+[独立正确性测试与发布前检查](correctness/README.md)覆盖嵌入式和 RESP，包含 Stream、Pub/Sub、阻塞命令及覆盖缺口报告。
+
 这套工具比较同一台 Linux 主机上、同一资源预算和确认语义下的 **RESP2 闭环请求**。所有服务使用同一个 [memtier_benchmark](https://github.com/redis/memtier_benchmark/tree/609d7a188b806ff00ac3472c7f8f486e74c72d00) 二进制。没有按数据库名称切换负载的分支。
 
 [嵌入式与恢复验收](acceptance/) 单独运行。借用读取、事务、故障恢复、开放到达和 TCP 吞吐不混排。此仓库没有导入历史胜率。
@@ -55,3 +57,65 @@ python3 -B bench.py report runs/raw runs/report --sha256 "$SHA"
 - `pairs.csv` 一行一个引擎、场景、轮次和位置。ops_s 来自客户端实际完成数与测量时段，P50/P99/P99.9 是 memtier 闭环请求延迟（µs）。服务 CPU 为客户端进程启动至退出期间 Linux 整个服务进程 CPU 差值除以完成数（µs/op），含连接、收尾和同期后台工作。没有把异步写全部后续成本算入 CPU。Pss、Pss_Anon、Pss_File、Rss 为窗口 10%–95% 内约每 200 ms 的采样中位数（MiB）。peak_sampled_mib 为采到的峰值下界。
 - `summary.csv` 按引擎取跨轮绝对中位数。`decisions.csv` 每场景、每指标单独裁决。先配对再比较。获胜者对每个对手均须配对中位倍率优于 1.05 且至少 5/6 轮方向一致，否则 unresolved。AA 绝对对数差中位超过 log(1.05) 标记 noisy。客户端利用率达到 85% 或窗口异常标记 client_or_window。P99 和 P99.9 分别至少需要 1 万和 10 万批次等价样本。该规则是工程门槛，不能解释为统计显著性。分母始终为计划总场景数，披露全部未决项。
 - 任一缺轮、回读不一致、错误、超时、重试、未完成请求、字节不符或收据变化均禁止发布。逐键回读和回复总长度校验无法证明每个中间响应都正确，正式排名还须独立做语义差分和写入生效验证。验证在计时区外。报告不根据速度自动剔除离群值。
+
+## compact 内存短测（36 + 36）
+
+适用于短时、闭环、内存负载。两个面板分别计划、串行执行、独立发布，不合并排名。
+一个场景指一种负载和参数组合。引擎数、测量阶段、重复和 AA 不计入场景数。
+原有 core、collections、mutations、redis 和 smoke 继续独立使用。
+
+### 嵌入式
+
+按 [构建说明](acceptance/README.md) 构建，示例核号替换为实际独占物理核。
+比较 Nazo-State 和 Kevy。每个场景独立测纯吞吐和每 16 次分块随机采样的延迟。
+每阶段每轮开新进程，预热 0.5 秒、测量 1.5 秒，至少 5 轮。
+每轮随机打乱场景和阶段，同组两引擎相邻，每轮交换先后。
+
+| 负载 | 组合 | 场景 |
+| --- | --- | ---: |
+| 读命中、未命中、变化写、80/20、50/50、存活 TTL 读、取删后带 TTL 重写、双键事务 | 1、2、4 线程 × 65,536 键，普通值 64 B，事务使用整数 | 24 |
+| 读、变化写、取删后带 TTL 重写 | 4 线程 × 4 KiB、16 KiB、512 KiB，有效载荷合计 64 MiB | 9 |
+| 读、80/20、双键事务 | 4 线程争用 16 键 | 3 |
+
+```sh
+python3 acceptance/accept.py plan --suite compact --cpus 0,1,2,3,4 \
+  --build /absolute/new/acceptance-build/acceptance-build.json --output /absolute/new/compact
+python3 acceptance/accept.py run --plan /absolute/new/compact/plan.json
+python3 acceptance/verify.py --plan /absolute/new/compact/plan.json --output /absolute/new/compact/audit.json
+```
+
+### TCP
+
+按上文正式对比流程执行 review、freeze、run、report，配置 profile 为 compact、
+contract 为 memory。每窗口预热 1 秒、等待 0.1 秒、测量 2 秒。
+默认 4 连接、P16、8192 键、64 B，单场景值载荷上限 64 MiB。
+
+| 负载 | 组合 | 场景 |
+| --- | --- | ---: |
+| GET、同值 SET、50/50 | 1c/P1、4c/P1、4c/P16、4c/P64 | 12 |
+| GET、同值 SET | 4 KiB、16 KiB、512 KiB | 6 |
+| GET、同值 SET、50/50 | 16 键均匀竞争 | 3 |
+| HGET、同值 HSET、SISMEMBER、ZSCORE、LINDEX、XRANGE | 每键一个元素 | 6 |
+| HINCRBY | 4 个哈希，每个 8、512、4096 字段，更新 f，回读计数、长度及所有其余字段 | 3 |
+| INCR | 1c/P1、4c/P16 | 2 |
+| SET NX 已存在 | 64 B、512 KiB，逐键核验原值未变 | 2 |
+| MGET | 每次 4 或 16 键，首键随机，后续固定为 memtier-1 到 memtier-(宽度减一)，按命令计数 | 2 |
+
+### 预算与证据边界
+
+执行 `python3 budget.py --engines 5`，传入 TCP 引擎数（不含 AA），把 tcp_rounds
+写入 TCP 配置。指定更多轮次时同步传入 --rounds 和 --repetitions。
+
+| TCP 引擎数 | 含 AA 的轮换轮数 | 双层单库固定窗口 | 额外 AA |
+| ---: | ---: | ---: | ---: |
+| 2 或 5 | 6 | 23 分 9.6 秒 | 11 分 9.6 秒 |
+| 3 | 8 | 26 分 52.8 秒 | 14 分 52.8 秒 |
+| 4 | 10 | 30 分 36 秒 | 18 分 36 秒 |
+
+五库时每个嵌入式引擎 360 个进程共 720 秒，每个 TCP 臂 216 个窗口共 669.6 秒。
+两个嵌入式引擎和五个 TCP 引擎加 AA 串行共 5457.6 秒。控制库另跑 AA。
+预算不含构建、启动、预填充、校验和报告。记录实际墙钟，超时保留全部轮次。
+发布时披露所有场景、失败、未决、客户端受限和样本不足项，分别注明阶段和分母。
+短测前在目标机器独立做长窗口校准，检查预热和稳定性。重要结论用更长窗口复核，
+短长结果一并公开，方向不一致时不判胜。不得用短测推断持续稳态、持久化、精确过期、
+独立 DEL、成功 NX、任意批量访问、所有大型容器或全库性能。

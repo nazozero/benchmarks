@@ -155,6 +155,11 @@ def check_output(row,data,cpu_count):
             for config,field in [('workload','work'),('mode','durability'),('pass','pass_name'),('threads','workers'),
                                  ('payload','payload'),('pipeline','pipeline'),('io_threads','io_threads')]:
                 if c[config]!=row[field]:raise ValueError(f'closed configuration mismatch: {config}')
+            if row['suite'] == 'compact':
+                if c['sample_every'] != 16:
+                    raise ValueError('compact dataset or sampling mismatch')
+                if out['result']['oracle']['verified_keys'] != row['keys']:
+                    raise ValueError('incomplete compact oracle')
             for key in ['seconds','warmup']:close(c[key],row[key])
             if not out['result']['oracle'].get('passed'):raise ValueError('full-payload/final-state oracle failed')
             if row['durability']=='durable' and not out['result'].get('clean_reopen_oracle',{}).get('passed'):
@@ -219,6 +224,17 @@ def audit(plan_path,runs_root=None):
     plan_path=Path(plan_path).resolve();p=json.loads(plan_path.read_text());digest=sha(plan_path)
     if p.get('schema')!='acceptance-plan-v1' or not isinstance(p.get('rows'),list) or not p['rows']:
         raise ValueError('expected a nonempty acceptance-plan-v1 campaign')
+    if p.get('suite') == 'compact':
+        if __package__:
+            from .accept import rows_for
+        else:
+            from accept import rows_for
+        reps = p['repetitions']
+        expected = rows_for('compact', reps)
+        if reps < 5 or len(expected) != len(p['rows']) or any(
+                any(actual.get(k) != v for k, v in spec.items())
+                for actual, spec in zip(p['rows'], expected)):
+            raise ValueError('incomplete or changed compact campaign')
     ids=[r.get('id') for r in p['rows']]
     if any(not isinstance(v,str) or not v for v in ids) or len(set(ids))!=len(ids):
         raise ValueError('campaign row IDs must be nonempty and unique')

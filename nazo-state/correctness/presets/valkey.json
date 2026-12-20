@@ -1,0 +1,90 @@
+{
+  "cluster": {
+    "args": [
+      "--cluster-enabled",
+      "yes",
+      "--cluster-node-timeout",
+      "1500",
+      "--cluster-port",
+      "{bus}",
+      "--cluster-config-file",
+      "nodes.conf"
+    ]
+  },
+  "sentinel": {
+    "args": [
+      "{config}",
+      "--sentinel"
+    ],
+    "config": "port {port}\nbind 127.0.0.1\ndir {dir}\n"
+  },
+  "storage": {
+    "modes": {
+      "always": [
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "always"
+      ],
+      "everysec": [
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "everysec"
+      ],
+      "no": [
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "no"
+      ]
+    },
+    "barriers": {
+      "everysec": {
+        "send": [
+          "WAITAOF",
+          "1",
+          "0",
+          "4000"
+        ],
+        "expect": [
+          1,
+          0
+        ]
+      }
+    },
+    "snapshot": "dump.rdb",
+    "magic": [
+      "REDIS",
+      "VALKEY"
+    ],
+    "log": "appendonlydir/*.incr.aof",
+    "failure": "exit",
+    "exit_code": 1,
+    "retry": {
+      "send": [
+        "INFO",
+        "persistence"
+      ],
+      "failed": "aof_last_write_status:err",
+      "recovered": "aof_last_write_status:ok",
+      "pending": {
+        "send": [
+          "WAITAOF",
+          "1",
+          "0",
+          "300"
+        ],
+        "expect": [
+          0,
+          0
+        ]
+      }
+    },
+    "tail_bytes": 2,
+    "commands": [
+      "waitaof",
+      "rewrite"
+    ]
+  }
+}

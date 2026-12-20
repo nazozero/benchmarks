@@ -85,15 +85,24 @@ def query(port, rows):
 
 
 def records(case, preload):
-    x = b'x' * case['size']
+    x = (b'z' if case['family'] == 'nx' else b'x') * case['size']
     for i in range(1, case['keys']+1):
         key = f'memtier-{i}'
         match case['family']:
             case 'counter':
                 yield (['SET', key, START], b'OK') if preload else (['GET', key], None)
             case 'field':
+                if 'fields' in case:
+                    if not preload:
+                        yield ['HLEN', key], case['fields']
+                    for j in range(1, case['fields']):
+                        field = f'pad{j}'
+                        if preload:
+                            yield ['HSET', key, field, j], 1
+                        else:
+                            yield ['HGET', key, field], str(j).encode()
                 yield (['HSET', key, 'f', START], 1) if preload else (['HGET', key, 'f'], None)
-            case 'kv':
+            case 'kv' | 'batch' | 'nx':
                 yield (['SET', key, x], b'OK') if preload else (['GET', key], x)
             case 'hash':
                 yield (['HSET', key, 'f', x], 1) if preload else (['HGET', key, 'f'], x)
@@ -142,6 +151,11 @@ def response_bytes(raw, case):
         hits = t['Gets']['Count']
         require(hits+t['Sets']['Count'] == count, 'unclassified operation')
         expected = hits*bulk + (count-hits)*5
+    elif case['family'] == 'nx':
+        expected = 5 * count  # RESP2 nil bulk reply on existing keys
+    elif case['family'] == 'batch':
+        width = case['width']
+        expected = (len(str(width)) + 3 + width * bulk) * count
     elif case['family'] in ('counter', 'field'):
         expected = 16*count
     else:
@@ -245,7 +259,9 @@ def window(plan, engine, case, out):
                             if phase == 'measure':
                                 samples.append([elapsed, memory(server.pid)])
                             try:
-                                proc.wait(timeout=.2)
+                                # Keep the original PSS cadence but reduce end-of-window polling lag.
+                                remaining = duration - elapsed
+                                proc.wait(timeout=.025 if duration == 2 and remaining < .21 else .2)
                             except subprocess.TimeoutExpired:
                                 pass
                         used, wall = cpu(server.pid)-start, time.monotonic()-t0

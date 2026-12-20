@@ -1,0 +1,72 @@
+{
+  "cluster": {
+    "args": [
+      "--cluster-enabled",
+      "yes",
+      "--cluster-node-timeout",
+      "1500",
+      "--cluster-port",
+      "{bus}",
+      "--cluster-config-file",
+      "nodes.conf",
+      "--cluster-bus-port-protected-mode",
+      "no"
+    ]
+  },
+  "sentinel": {
+    "args": [
+      "--sentinel",
+      "--sentinel-config-file",
+      "{dir}/state.json"
+    ],
+    "inherit": true
+  },
+  "storage": {
+    "modes": {
+      "always": [
+        "state",
+        "--appendfsync",
+        "always"
+      ],
+      "everysec": [
+        "state",
+        "--appendfsync",
+        "everysec"
+      ],
+      "no": [
+        "state",
+        "--appendfsync",
+        "no"
+      ]
+    },
+    "barriers": {
+      "no": {
+        "send": [
+          "NZSYNC"
+        ],
+        "expect": "OK"
+      },
+      "everysec": {
+        "send": [
+          "NZSYNC"
+        ],
+        "expect": "OK"
+      }
+    },
+    "snapshot": "dump.rdb",
+    "magic": [
+      "REDIS",
+      "VALKEY"
+    ],
+    "log": "state/state.wal",
+    "failure": "fence",
+    "exit_code": 1,
+    "retry": false,
+    "tail_bytes": 1,
+    "commands": [
+      "checkpoint"
+    ],
+    "test_sync_fence": true,
+    "exact_repair": true
+  }
+}
