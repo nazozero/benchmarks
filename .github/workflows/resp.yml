@@ -40,7 +40,8 @@ jobs:
           from pathlib import Path
           c = json.load(open('smoke.json'))
           cpus = sorted(os.sched_getaffinity(0))
-          c.update(client_cpus=cpus[:1], server_cpus=cpus[1:2])
+          # The distro package in this smoke job has no bundled modules.
+          c.update(minimal=True, client_cpus=cpus[:1], server_cpus=cpus[1:2])
           del c['engines']['Valkey']
           exe = str(Path('../database/target/debug/nazo-state-server').resolve())
           c['engines']['Nazo'] = dict(version='CI-debug', argv=[exe, '127.0.0.1:{port}', '64'])

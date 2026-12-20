@@ -135,7 +135,8 @@ def vector_info(t):
     c.check("VADD v VALUES 2 0 1 b", 1)
     eq([round(float(x), 2) for x in c("VEMB", "v", "a")], [1.0, 0.0])
     eq(bool(c("VINFO", "v")), True)
-    eq(b"b" in c("VLINKS", "v", "a")[0], True)
+    # VLINKS returns highest layer first. Only the base layer must connect both nodes.
+    eq(c("VLINKS", "v", "a")[-1], [b"b"])
 
 
 @case(

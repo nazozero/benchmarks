@@ -10,7 +10,9 @@ from .wire import Push, ReplyError, pack, read
 
 class SuiteTests(unittest.TestCase):
     def test_protocol(self):
-        self.assertEqual(pack(["SET", b"\0", b""]), b"*3\r\n$3\r\nSET\r\n$1\r\n\0\r\n$0\r\n\r\n")
+        self.assertEqual(
+            pack(["SET", b"\0", b""]), b"*3\r\n$3\r\nSET\r\n$1\r\n\0\r\n$0\r\n\r\n"
+        )
         wire = io.BytesIO(b">2\r\n+message\r\n$1\r\n\0\r\n*2\r\n-ERR no\r\n$-1\r\n")
         push = read(wire)
         self.assertIsInstance(push, Push)
@@ -25,7 +27,14 @@ class SuiteTests(unittest.TestCase):
                 read(io.BytesIO(data))
 
     def test_dead_branch_does_not_pass(self):
-        results = [dict(name="fake", targets=["SET", "GET"], exercised=["SET"], status="UNSUPPORTED")]
+        results = [
+            dict(
+                name="fake",
+                targets=["SET", "GET"],
+                exercised=["SET"],
+                status="UNSUPPORTED",
+            )
+        ]
         rows = list(coverage({"NEW"}, results, {"DEL"}))
         self.assertEqual(
             {x[0]: x[2] for x in rows},
@@ -43,7 +52,10 @@ class SuiteTests(unittest.TestCase):
     def test_async_catalog(self):
         targets = set.union(*(v[1] for v in CASES.values()))
         catalog = Path(__file__).with_name("catalog.txt").read_text().split()
-        critical = {k for k in catalog if k.startswith(("X", "PUBSUB|"))} - {"XGROUP", "XINFO"}
+        critical = {k for k in catalog if k.startswith(("X", "PUBSUB|"))} - {
+            "XGROUP",
+            "XINFO",
+        }
         critical.update(
             (
                 "SUBSCRIBE PSUBSCRIBE SSUBSCRIBE PUBLISH SPUBLISH UNSUBSCRIBE "
@@ -58,7 +70,10 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(len(gaps), 302)
         from .visibility import deprecated
 
-        self.assertFalse({x for x in gaps if not deprecated(x)} - set.union(*(v[1] for v in CASES.values())))
+        self.assertFalse(
+            {x for x in gaps if not deprecated(x)}
+            - set.union(*(v[1] for v in CASES.values()))
+        )
 
     def test_profiles(self):
         from types import SimpleNamespace
@@ -82,7 +97,9 @@ class SuiteTests(unittest.TestCase):
     def test_capability_evidence(self):
         from .__main__ import command_status
 
-        unsupported = dict(status="UNSUPPORTED", exercised=["GET", "SET"], rejected_request="SET")
+        unsupported = dict(
+            status="UNSUPPORTED", exercised=["GET", "SET"], rejected_request="SET"
+        )
         skipped = dict(status="N/A", exercised=[])
         passed = dict(status="PASS", exercised=["GET", "SET"])
         self.assertEqual(command_status("GET", [unsupported]), "REVIEW")
@@ -98,7 +115,9 @@ class SuiteTests(unittest.TestCase):
         add_scenario(registry, "counter", [{"send": ["incr", "a"], "expect": 1}])
         self.assertEqual(registry["profile.counter"][1], {"INCR"})
         with self.assertRaises(ValueError):
-            add_scenario(registry, "../invalid", [{"send": ["GET", "a"], "expect": None}])
+            add_scenario(
+                registry, "../invalid", [{"send": ["GET", "a"], "expect": None}]
+            )
         with self.assertRaises(ValueError):
             add_scenario(registry, "empty", [])
 
@@ -147,12 +166,22 @@ class SuiteTests(unittest.TestCase):
 
         from .visibility import selected_case, visible
 
-        o = SimpleNamespace(only=[], include_internal=False, profile={"internal_commands": ["EXAMPLE"]})
-        for cmd in ("_FT.DEBUG|HELP", "SYNC", "RESTORE-ASKING", "XSETID", "EXAMPLE|SUB"):
+        o = SimpleNamespace(
+            only=[], include_internal=False, profile={"internal_commands": ["EXAMPLE"]}
+        )
+        for cmd in (
+            "_FT.DEBUG|HELP",
+            "SYNC",
+            "RESTORE-ASKING",
+            "XSETID",
+            "EXAMPLE|SUB",
+        ):
             self.assertFalse(visible(o, cmd))
-        for cmd in ("SCRIPT|DEBUG", "JSON.DEBUG", "CLUSTER|NODES", "XADD"):
+        for cmd in ("JSON.DEBUG", "CLUSTER|NODES", "XADD"):
             self.assertTrue(visible(o, cmd))
-        self.assertFalse(selected_case(o, "replication.sync", CASES["replication.sync"][1]))
+        self.assertFalse(
+            selected_case(o, "replication.sync", CASES["replication.sync"][1])
+        )
         o.include_internal = True
         self.assertTrue(visible(o, "_FT.DEBUG|HELP"))
 
@@ -162,17 +191,25 @@ class SuiteTests(unittest.TestCase):
         from .profiles import add_scenario
         from .visibility import deprecated, selected_case, visible
 
-        o = SimpleNamespace(include_internal=True, profile={"deprecated_commands": ["OLD"]})
+        o = SimpleNamespace(
+            include_internal=True, profile={"deprecated_commands": ["OLD"]}
+        )
         for name in ("OLD|SUB", "FT.CONFIG|GET", "QUIT", "CLUSTER|SLOTS", "HMSET"):
             self.assertFalse(visible(o, name))
-        self.assertFalse({cmd for _, targets in CASES.values() for cmd in targets if deprecated(cmd)})
+        self.assertFalse(
+            {cmd for _, targets in CASES.values() for cmd in targets if deprecated(cmd)}
+        )
         self.assertTrue(visible(o, "CLUSTER|SHARDS"))
         o.only = []
         o.profile["deprecated_commands"].append("CUSTOM|LEGACY")
         for command in ("CLUSTER SLOTS", "CUSTOM LEGACY"):
             cases = {}
-            add_scenario(cases, "old", [{"send": command.split(), "expect": []}],
-                         retired=o.profile["deprecated_commands"])
+            add_scenario(
+                cases,
+                "old",
+                [{"send": command.split(), "expect": []}],
+                retired=o.profile["deprecated_commands"],
+            )
             self.assertFalse(selected_case(o, "profile.old", cases["profile.old"][1]))
 
     def test_reject_malformed_frames(self):
@@ -195,7 +232,9 @@ class SuiteTests(unittest.TestCase):
         from .oracles import exchange
         from .wire import eq
 
-        c = SimpleNamespace(send=lambda *a: None, log=lambda *a: None, f=io.BytesIO(b"$2\r\nOK\r\n"))
+        c = SimpleNamespace(
+            send=lambda *a: None, log=lambda *a: None, f=io.BytesIO(b"$2\r\nOK\r\n")
+        )
         with self.assertRaises(AssertionError):
             exchange(c, ("SET", "x", "1"), b"+OK\r\n")
         with self.assertRaises(AssertionError):
@@ -223,7 +262,9 @@ class SuiteTests(unittest.TestCase):
     def test_public_catalog_reachable(self):
         from .visibility import internal
 
-        public = set.union(*(v[1] for v in CASES.values() if not any(internal(c) for c in v[1])))
+        public = set.union(
+            *(v[1] for v in CASES.values() if not any(internal(c) for c in v[1]))
+        )
         targets = set.union(*(v[1] for v in CASES.values()))
         self.assertFalse({c for c in targets - public if not internal(c)})
 
@@ -240,6 +281,8 @@ class SuiteTests(unittest.TestCase):
                 out=out,
                 profile={"sentinel": {"external": True}},
                 include_internal=False,
+                include_lua=False,
+                minimal=False,
                 only=[],
                 label="test",
             )

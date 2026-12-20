@@ -23,6 +23,8 @@ def configure(options, cases):
         "internal_commands",
         "deprecated_commands",
         "launch",
+        "module_dir",
+        "modules",
         "cluster",
         "sentinel",
         "storage",

@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import time
 
+from correctness.features import verify_loaded
+from correctness.wire import pack, read
 from suite import digest
 
 
@@ -217,6 +219,17 @@ def check_owner(server, port, cpus):
             continue
 
 
+def check_features(port, pid, engine):
+    verify_loaded(pid, engine.get('module_hashes', {}))
+    required = engine.get('required_commands')
+    if required:
+        with socket.create_connection(('127.0.0.1', port), timeout=5) as sock, sock.makefile('rb') as f:
+            sock.sendall(pack(['COMMAND']))
+            available = {row[0].decode().upper() for row in read(f) if row}
+        missing = set(required) - available
+        require(not missing, f'missing feature commands: {sorted(missing)}')
+
+
 def window(plan, engine, case, out):
     with tempfile.TemporaryDirectory(dir=plan['disk']) as temp, (out/'server.log').open('wb') as log:
         folder = Path(temp)
@@ -234,6 +247,7 @@ def window(plan, engine, case, out):
                 except OSError:
                     time.sleep(.05)
             check_owner(server, port, plan['server_cpus'])
+            check_features(port, server.pid, engine)
             require(digest(Path(f'/proc/{server.pid}/exe')) == engine['sha256'], 'wrong executable')
             query(port, [(['PING'], b'PONG'), (['DBSIZE'], 0)])
 

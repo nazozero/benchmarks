@@ -11,13 +11,18 @@ from .tables import render, write_csv
 
 def persistence(runs):
     keys = sorted({key for run in runs for key in run if key.startswith("storage.")})
-    return [[key, *[run.get(key, {}).get("status", "NOT RUN") for run in runs]] for key in keys]
+    return [
+        [key, *[run.get(key, {}).get("status", "NOT RUN") for run in runs]]
+        for key in keys
+    ]
 
 
 def compare(folders, out):
     plans = [verify(f) for f in folders]
     if len({p.get("include_internal", True) for p in plans}) > 1:
         raise ValueError("do not mix public and internal reports")
+    if len({(p.get("include_lua", True), p.get("minimal", True)) for p in plans}) > 1:
+        raise ValueError("incompatible scripting or module scope")
     names = [p["label"] for p in plans]
     if len(set(names)) != len(names):
         raise ValueError("use --label for distinct column names")
@@ -33,17 +38,36 @@ def compare(folders, out):
                 p["steps"],
                 p["binary_sha256"],
                 p.get("sentinel_bin") or "",
+                ", ".join(Path(m).name for m in p.get("modules", {})),
             ]
         )
     sections.append(
-        ("Runs", ["Name", "Adapter", "Soak (s)", "Steps", "SHA256", "External Sentinel"], sources)
+        (
+            "Runs",
+            [
+                "Name",
+                "Adapter",
+                "Soak (s)",
+                "Steps",
+                "SHA256",
+                "External Sentinel",
+                "Modules",
+            ],
+            sources,
+        )
     )
     if any(
-        (p["sources"], p["catalog_sha256"]) != (plans[0]["sources"], plans[0]["catalog_sha256"])
+        (p["sources"], p["catalog_sha256"])
+        != (plans[0]["sources"], plans[0]["catalog_sha256"])
         for p in plans
     ):
-        print("Different suite versions. Inspect source hashes before comparing.", file=sys.stderr)
-        sections.append(("Different suite versions", ["Check plan.json before comparing"], []))
+        print(
+            "Different suite versions. Inspect source hashes before comparing.",
+            file=sys.stderr,
+        )
+        sections.append(
+            ("Different suite versions", ["Check plan.json before comparing"], [])
+        )
     for table, key in (("cases", "case"), ("coverage", "command")):
         runs = []
         for folder in folders:
@@ -61,16 +85,22 @@ def compare(folders, out):
             notes = []
             for name, c in zip(names, cells):
                 note = c.get("reason") or c.get("observation") or c.get("open_cases")
-                note = " ".join(filter(None, [c.get("context"), note, c.get("observations")]))
+                note = " ".join(
+                    filter(None, [c.get("context"), note, c.get("observations")])
+                )
                 if note:
                     notes.append(name + " — " + note)
-            rows.append([k, *[c.get("status", "NOT RUN") for c in cells], " · ".join(notes)])
+            rows.append(
+                [k, *[c.get("status", "NOT RUN") for c in cells], " · ".join(notes)]
+            )
         write_csv(out / (table + ".csv"), head, rows)
         sections.append((table.title(), head, rows))
     render(
         out / "report.html",
         sections,
         dict(
+            lua=plans[0].get("include_lua", True),
+            minimal=plans[0].get("minimal", True),
             internal=plans[0].get("include_internal", True),
             only=[p["label"] for p in plans if p.get("only")],
             external=any(p.get("sentinel_bin") for p in plans),

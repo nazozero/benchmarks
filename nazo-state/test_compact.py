@@ -10,7 +10,7 @@ from acceptance.accept import rows_for
 from acceptance.verify import audit
 from measure import records, response_bytes, window
 from report import score
-from bench import freeze, windows
+from bench import configure_features, freeze, windows
 from budget import budget
 from suite import order, suite
 
@@ -44,6 +44,22 @@ class CompactTests(unittest.TestCase):
         rows = list(windows(plan))
         self.assertEqual(Counter(m['arm'] for _, _, _, m in rows), dict.fromkeys(arms, 216))
         self.assertEqual(sum(a == 'A' for _, _, a, _ in rows), 432)
+
+    def test_full_defaults(self):
+        from correctness.features import BUNDLES
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, names in BUNDLES.items():
+                engine = dict(argv=[str(Path(tmp) / (name + '-server'))], module_dir=tmp)
+                with self.assertRaises(ValueError):
+                    configure_features('Other', engine, False)
+                for filename in names:
+                    (Path(tmp) / filename).write_bytes(b'fixture')
+                configure_features('Other', engine, False)
+                self.assertEqual(engine['feature_scope'], 'full-without-lua')
+                self.assertEqual(engine['argv'].count('--loadmodule'), len(names))
+                self.assertEqual(len(engine['module_hashes']), len(names))
+                self.assertIn('FT.CREATE', engine['required_commands'])
+                self.assertEqual('TS.CREATE' in engine['required_commands'], name == 'redis')
 
     def test_memory_only(self):
         with self.assertRaisesRegex(Exception, 'compact requires memory'):

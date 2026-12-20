@@ -6,6 +6,31 @@
 
 [嵌入式与恢复验收](acceptance/) 单独运行。借用读取、事务、故障恢复、开放到达和 TCP 吞吐不混排。此仓库没有导入历史胜率。
 
+## 默认功能配置
+
+正确性和性能默认覆盖各库提供的非脚本功能。使用可信的前台可执行文件和配套模块。
+引擎标识由引擎名、adapter 或标准程序文件名确定。模块随每个数据节点启动，
+不会在各个测试中同时强制开启集群、复制和持久化。各场景的拓扑及确认语义保持独立。
+
+| 服务 | 构建与加载方式 |
+| --- | --- |
+| Nazo-State | 使用默认服务端功能构建，嵌入式使用默认特性加 persistence、JSON、Search |
+| Redis 8.12.0 | 官方包的 redisbloom.so、redisearch.so、rejson.so、redistimeseries.so，向量集由服务端提供 |
+| Valkey 9.2.1 | 官方 valkey-bundle 的 libjson.so、libvalkey_bloom.so、libsearch.so、libvalkey_ldap.so |
+| KiviDB 1.3.0 | cargo build --release --locked --features tls,mimalloc --bin kividb，保留回环明文 RESP 负载 |
+| Kevy Embedded 7.0.0 | 使用上游完整默认功能集 |
+
+Redis 和 Valkey 使用标准 /usr/lib/redis/modules 和 /usr/lib/valkey 或对应安装前缀。
+自定义目录可在每个 TCP engine 添加 `"module_dir": "/opt/modules"`，必要时指定
+`"adapter": "redis"` 或 `"adapter": "valkey"`。额外模块通过 `modules` 路径数组传入。
+不要在 argv 重复写 --loadmodule。模块缺失时无法冻结完整计划。工具校验文件摘要和进程映射，
+在预热前对已知引擎核查代表性命令的声明。第三方可用 required_commands 数组追加要求。
+显式在顶层填写 `"minimal": true` 可测试不带扩展的本地构建。此类结果应单列。
+
+Lua 解释器可能静态集成在服务端。默认不执行脚本接口，也不从进程内存中扣除解释器。
+双键事务使用同一流水线中的 MULTI、两条 INCRBY 和 EXEC，逐个校验回复。历史脚本数据不能直接合并。
+功能可用性由正确性报告单列，compact 仍然只测下列 36 + 36 个场景。
+
 ## 可比较的范围
 
 | profile | 工作负载 | 测量时长 |

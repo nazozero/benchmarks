@@ -17,7 +17,7 @@
 CF.DEBUG 和 Sentinel 节点投票接口。第三方可在配置中追加 internal_commands 数组，以大写命令名
 或 PARENT|CHILD 表示。服务端 COMMAND 返回的原始日志保留完整内容，主动请求和展示清单独立过滤。
 废弃指令不执行、不列入覆盖表，使用 --include-internal 也不恢复。以 Redis 8.12.0 的 deprecated_since、DEPRECATED 和旧版 Search 接口清单为准。其他服务可用 deprecated_commands 数组追加命令或 PARENT|CHILD。
-现行公开诊断、管理及可选命令继续列出，包括 SCRIPT DEBUG、JSON.DEBUG、SENTINEL DEBUG。
+现行公开诊断、管理及可选命令继续列出，包括 JSON.DEBUG、SENTINEL DEBUG。SCRIPT DEBUG 随脚本套件开启。
 若用例包含私有目标，默认跳过整项。已将公共断言与内部断言分开注册。
 
 测试人员可单独运行以下命令。内部范围与公开范围的报告禁止混合对比。
@@ -49,10 +49,22 @@ python3 -B -m correctness.reference /opt/redis-8.12.0 --out runs/reference --run
 公开时附版本、启动参数、筛选条件及逐项证据。不要按命令数给不同扩展集合的服务排名。
 尚无穷举选项的证明、跨主机网络分区测试、长期随机历史证明或真实掉电证明。
 
+## 完整功能与脚本范围
+
+默认使用 [上级文档](../README.md) 的模块清单。Redis 与 Valkey 必须安装对应的完整模块包，
+可用 `--module-dir /absolute/path` 或 profile 的 `module_dir` 指定目录。其他扩展用
+`modules` 字符串数组提供可信的模块绝对路径（需支持 --loadmodule）。参数作用于数据节点，
+不传给独立 Sentinel。每次启动核对进程映射，运行前后核对模块摘要。原生功能需在构建时启用。
+明确使用 `--minimal` 才省略自动加载。精简与完整报告禁止合并。
+
+默认排除 EVAL、EVALSHA、FCALL 及其只读变体、SCRIPT 和 FUNCTION 命令族。
+如需单独验证脚本，加 `--include-lua`，此范围与默认报告不能混合。Sentinel 待执行通知
+和 Redis 内部实现不在脚本 API 过滤范围内。原始 COMMAND 响应保留完整证据。
+
 ## 执行与复核
 
 ```sh
-python3 -B -m unittest correctness.test_suite
+python3 -B -m unittest correctness.test_suite correctness.test_features
 python3 -B -m correctness --engine nazo --out runs/nazo -- /opt/nazo-state-server '127.0.0.1:{port}' 64
 python3 -B -m correctness --engine redis --out runs/redis -- /opt/redis-server --bind 127.0.0.1 --port '{port}' --save '' --appendonly no
 python3 -B -m correctness --engine valkey --out runs/valkey -- /opt/valkey-server --bind 127.0.0.1 --port '{port}' --save '' --appendonly no

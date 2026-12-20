@@ -606,6 +606,7 @@ mod oracle_tests {
             pipeline: 1,
             io_threads: 1,
             server: None,
+            modules: Vec::new(),
             directory: "unused".into(),
         }
     }

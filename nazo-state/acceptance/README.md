@@ -2,6 +2,7 @@
 
 Migrated from nazozero/nazo-state at e4eec39f. Keep sibling checkouts named
 `benchmarks` and `nazo-state`. Run the commands below in `benchmarks/nazo-state`.
+Nazo-State enables its defaults plus persistence, JSON and Search. For reference servers pass --redis-module-dir and --valkey-module-dir to plan when the official bundles are outside system directories. Module hashes are frozen along with the executable.
 Archived receipts describe the original tree only. Do not rank embedded and TCP results together.
 
 This directory is the active, reproducible acceptance interface for the final
@@ -22,7 +23,7 @@ physical isolation, an SLO, or equivalent crash behavior for every competitor.
 |---|---|
 | Nazo-State | Root production source, manifests and Rust toolchain; SHA256s captured before and after build |
 | Rust | Exactly 1.100.0, edition 2024, release, ThinLTO, one codegen unit, default target instruction set |
-| Official Kevy Embedded | `=7.0.0`, upstream `e756b61f68c90f889757914eed4ebe608e1ea0dd`, core + persist, defaults disabled; crate checksum in Cargo.lock and versions.json |
+| Official Kevy Embedded | `=7.0.0`, upstream `e756b61f68c90f889757914eed4ebe608e1ea0dd`, all upstream default features enabled; crate checksum in Cargo.lock and versions.json |
 | Redis | 8.12.0, `215f2e33da9dfb2e0783cdd3a7acd29f8f6e9dd2`, default allocator, `BUILD_TLS=no` |
 | Valkey | 9.2.1, `d1a551720f5feb1a2ff5b9a7b5e22520ae77eeef`, default allocator, `BUILD_TLS=no` |
 
@@ -119,7 +120,7 @@ an attractive rank.
 | mixed20 / mixed50 | Independent role stream; writes replace with version one; role HDRs reported separately |
 | ttl_read | Safely-live deadlines and active maintenance for every engine; not a nanosecond TTL precision equivalence claim |
 | churn | GETDEL followed by TTL SET, one pair per reported operation; it is not an atomic pair |
-| tx2 | Successful prevalidated integer +1/-1; Nazo locks affected shards, official Kevy uses `atomic_all_shards` (or `atomic` at one shard), servers use a preloaded Lua script; exact per-key final delta, not just conservation |
+| tx2 | Successful prevalidated integer +1/-1; Nazo locks affected shards, official Kevy uses `atomic_all_shards` (or `atomic` at one shard), servers pipeline MULTI, two INCRBY commands and EXEC, checking both results; exact per-key final delta, not just conservation |
 
 Transaction failure, arbitrary user callback, raw native non-Clone ownership,
 exact TTL boundaries and lifecycle guarantees are checked in the production

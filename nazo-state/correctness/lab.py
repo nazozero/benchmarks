@@ -2,6 +2,7 @@
 
 import contextlib
 import fcntl
+import json
 import os
 import signal
 import socket
@@ -9,6 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .features import verify_loaded
 from .harness import case, eventually, free_port, owns_port
 from .wire import Client, ReplyError
 
@@ -87,6 +89,8 @@ class Node:
                 return owns_port(self.proc.pid, self.port)
 
             eventually(ready, self.lab.options.timeout)
+        if self.mode != "sentinel":
+            verify_loaded(self.proc.pid, self.lab.options.modules)
         self.db = self.connect()
         if self.mode in ("always", "everysec", "no") or self.generation > 1:
 
@@ -159,7 +163,14 @@ class Lab:
         if n.mode == "config" and not self.nazo:
             cfg = n.work / "server.conf"
             if not cfg.exists():
-                cfg.write_text(f"port {n.port}\nbind 127.0.0.1\ndir {n.work}\n")
+                # CONFIG REWRITE persists modules. Supplying them again on restart
+                # would try to register each one twice.
+
+                loads = "".join(
+                    f"loadmodule {json.dumps(path, ensure_ascii=False)}\n"
+                    for path in self.options.modules
+                )
+                cfg.write_text(f"port {n.port}\nbind 127.0.0.1\ndir {n.work}\n{loads}")
             args = [args[0], str(cfg)]
         if n.mode == "acl":
             path = n.work / "users.acl"

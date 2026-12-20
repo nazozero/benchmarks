@@ -98,7 +98,7 @@ impl Kevy {
     pub fn maintain(&self) -> ExpireStats {
         let stats = self.store.tick();
         // The core records every expiration for serving-layer consumers.
-        // This core+persist benchmark has no index, WATCH or notification
+        // This workload registers no index, WATCH or notification
         // consumer; discard its handled events within measured maintenance.
         self.store
             .for_each_shard(|store| drop(store.take_expired_keys()));
