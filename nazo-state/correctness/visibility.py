@@ -15,7 +15,27 @@ def internal(command, extra=()):
     )
 
 
+DEPRECATED = frozenset(
+    "BRPOPLPUSH CLUSTER|SLAVES CLUSTER|SLOTS GEORADIUS GEORADIUSBYMEMBER "
+    "GEORADIUSBYMEMBER_RO GEORADIUS_RO GETSET HMSET PSETEX QUIT RPOPLPUSH "
+    "SENTINEL|SLAVES SETEX SETNX SLAVEOF SUBSTR ZRANGEBYLEX ZRANGEBYSCORE "
+    "ZREVRANGE ZREVRANGEBYLEX ZREVRANGEBYSCORE".split()
+)
+LEGACY_SEARCH = frozenset(
+    "FT.ADD FT.SAFEADD FT.DEL FT.DROP FT.GET FT.MGET FT.SYNADD FT.CONFIG _FT.CONFIG".split()
+)
+
+
+def deprecated(command, extra=()):
+    cmd = command.upper()
+    return any(
+        k in DEPRECATED or k in LEGACY_SEARCH or k in extra for k in (cmd, cmd.partition("|")[0])
+    )
+
+
 def visible(options, cmd):
+    if deprecated(cmd, options.profile.get("deprecated_commands", ())):
+        return False
     return options.include_internal or not internal(cmd, options.profile.get("internal_commands", ()))
 
 

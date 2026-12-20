@@ -30,12 +30,12 @@ scenario(
     ("SET x a NX", ok),
     ("SET x b NX", None),
     ("SET x b XX GET", b"a"),
-    ("GETSET x c", b"b"),
-    ("SETNX x d", 0),
+    ("SET x c GET", b"b"),
+    ("SET x d NX", None),
     ("APPEND x def", 4),
     ("STRLEN x", 4),
     ("GETRANGE x -2 -1", b"ef"),
-    ("SUBSTR x 0 1", b"cd"),
+    ("GETRANGE x 0 1", b"cd"),
     ("SETRANGE x 1 A", 4),
     ("GETDEL x", b"cAef"),
     ("GETDEL x", None),
@@ -126,7 +126,7 @@ scenario(
 scenario(
     "list-move",
     ("RPUSH a a b c", 3),
-    ("RPOPLPUSH a b", b"c"),
+    ("LMOVE a b RIGHT LEFT", b"c"),
     ("LMOVE a b LEFT RIGHT", b"a"),
     ("LMPOP 2 b a RIGHT COUNT 3", [b"b", [b"a", b"c"]]),
     ("LRANGE a 0 -1", [b"b"]),
@@ -153,7 +153,7 @@ scenario(
     ("HVALS h", {b"3", b"2.5"}),
     ("HMGET h b missing a", [b"2.5", None, b"3"]),
     ("HDEL h a", 1),
-    ("HMSET h b z", ok),
+    ("HSET h b z", 0),
     ("HGET h b", b"z"),
     ("HGETALL h", [b"b", b"z"]),
     ("HRANDFIELD h", b"b"),
@@ -202,10 +202,10 @@ scenario(
     ("ZRANK k b", 1),
     ("ZREVRANK k c", 0),
     ("ZRANGE k 0 -1", abc),
-    ("ZREVRANGE k 0 -1", abc[::-1]),
+    ("ZRANGE k 0 -1 REV", abc[::-1]),
     ("ZCOUNT k (1 +inf", 1),
-    ("ZRANGEBYSCORE k 1 1", abc[:2]),
-    ("ZREVRANGEBYSCORE k 2 2", [b"c"]),
+    ("ZRANGE k 1 1 BYSCORE", abc[:2]),
+    ("ZRANGE k 2 2 BYSCORE REV", [b"c"]),
     ("ZINCRBY k 1 c", b"3"),
     ("ZSCORE k c", b"3"),
     ("ZMSCORE k a d", [b"1", None]),
@@ -219,8 +219,8 @@ scenario(
     "zlex",
     ("ZADD k 0 a 0 b 0 c", 3),
     ("ZLEXCOUNT k [a (c", 2),
-    ("ZRANGEBYLEX k - +", abc),
-    ("ZREVRANGEBYLEX k + -", abc[::-1]),
+    ("ZRANGE k - + BYLEX", abc),
+    ("ZRANGE k + - BYLEX REV", abc[::-1]),
     ("ZREMRANGEBYLEX k [b [b", 1),
     ("ZREMRANGEBYRANK k 0 0", 1),
     ("ZREMRANGEBYSCORE k 0 0", 1),
@@ -260,12 +260,9 @@ scenario(
     ("GEOHASH g palermo", [b"sqc8b49rny0"]),
     ("GEODIST g palermo palermo", b"0.0000"),
     ("GEOPOS g missing", [None]),
+    ("GEOSEARCH g FROMLONLAT 13.36 38.11 BYRADIUS 2 km", [b"palermo"]),
     ("GEOSEARCH g FROMMEMBER palermo BYRADIUS 1 km", [b"palermo"]),
     ("GEOSEARCHSTORE d g FROMMEMBER palermo BYRADIUS 1 km", 1),
-    ("GEORADIUS g 13.36 38.11 2 km", [b"palermo"]),
-    ("GEORADIUSBYMEMBER g palermo 1 km", [b"palermo"]),
-    ("GEORADIUS_RO g 13.36 38.11 2 km", [b"palermo"]),
-    ("GEORADIUSBYMEMBER_RO g palermo 1 km", [b"palermo"]),
 )
 
 
@@ -296,12 +293,12 @@ def errors(t):
 
 @case(
     "command.expiry",
-    "EXPIRE EXPIREAT EXPIRETIME PEXPIRE PEXPIREAT PEXPIRETIME SETEX PSETEX TTL PTTL GETEX PERSIST TIME",
+    "EXPIRE EXPIREAT EXPIRETIME PEXPIRE PEXPIREAT PEXPIRETIME SET TTL PTTL GETEX PERSIST TIME",
 )
 def expiry(t):
     c = t.db
     c.check("TTL k", -2)
-    c.check("SETEX k 120 a", ok)
+    c.check("SET k a EX 120", ok)
     eq(110 <= c("TTL", "k") <= 120, True)
     c.check("EXPIRE k 60 NX", 0)
     c.check("PEXPIRE k 10000 LT", 1)
@@ -319,7 +316,7 @@ def expiry(t):
     c.check("GETEX k PERSIST", b"b")
     c.check("TTL k", -1)
     start = time.monotonic()
-    c.check("PSETEX k 150 v", ok)
+    c.check("SET k v PX 150", ok)
     c.check("GET k", b"v")
     eventually(lambda: c("GET", "k") is None)
     eq(time.monotonic() - start >= 0.13, True)
@@ -622,17 +619,6 @@ def monitor(t):
     eq(b'"SET" "k" "hello"' in line, True)
     c.check("RESET", b"RESET")
     c.check("PING", b"PONG")
-
-
-@case("command.quit", "QUIT")
-def quit_connection(t):
-    c = t.client()
-    c.check("QUIT", ok)
-    try:
-        c.recv()
-    except EOFError:
-        return
-    raise AssertionError("QUIT must close connection")
 
 
 @case("command.diagnostics", "SLOWLOG|RESET OBJECT|REFCOUNT OBJECT|IDLETIME MODULE|LIST")

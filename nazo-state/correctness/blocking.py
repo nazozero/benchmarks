@@ -27,7 +27,6 @@ push = "RPUSH k a b c"
 add = "ZADD k 1 a 2 b 3 c"
 wake("BLPOP empty k 0", push, [b"k", b"a"], left)
 wake("BRPOP empty k 0", push, [b"k", b"c"], right)
-wake("BRPOPLPUSH k dst 0", push, b"c", right + [("LRANGE dst 0 -1", [b"c"])])
 wake("BLMOVE k dst LEFT RIGHT 0", push, b"a", left + [("LRANGE dst 0 -1", [b"a"])])
 wake("BLMPOP 0 2 empty k RIGHT COUNT 2", push, [b"k", [b"c", b"b"]], [("LRANGE k 0 -1", [b"a"])])
 wake("BZPOPMIN empty k 0", add, [b"k", b"a", b"1"], [("ZRANGE k 0 -1", [b"b", b"c"])])
@@ -61,7 +60,6 @@ for cmd in (
     "BLPOP k 0.2",
     "BRPOP k 0.2",
     "BLMOVE k d LEFT RIGHT 0.2",
-    "BRPOPLPUSH k d 0.2",
     "BLMPOP 0.2 1 k LEFT",
     "BZPOPMIN k 0.2",
     "BZPOPMAX k 0.2",

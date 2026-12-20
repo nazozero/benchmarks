@@ -47,7 +47,7 @@ class SuiteTests(unittest.TestCase):
         critical.update(
             (
                 "SUBSCRIBE PSUBSCRIBE SSUBSCRIBE PUBLISH SPUBLISH UNSUBSCRIBE "
-                "PUNSUBSCRIBE SUNSUBSCRIBE BLPOP BRPOP BLMOVE BLMOVEM BRPOPLPUSH "
+                "PUNSUBSCRIBE SUNSUBSCRIBE BLPOP BRPOP BLMOVE BLMOVEM "
                 "BLMPOP BZPOPMIN BZPOPMAX BZMPOP BZMOVE TS.READ"
             ).split()
         )
@@ -56,7 +56,9 @@ class SuiteTests(unittest.TestCase):
     def test_gap_inventory(self):
         gaps = set(Path(__file__).with_name("gaps.txt").read_text().split())
         self.assertEqual(len(gaps), 302)
-        self.assertFalse(gaps - set.union(*(v[1] for v in CASES.values())))
+        from .visibility import deprecated
+
+        self.assertFalse({x for x in gaps if not deprecated(x)} - set.union(*(v[1] for v in CASES.values())))
 
     def test_profiles(self):
         from types import SimpleNamespace
@@ -153,6 +155,25 @@ class SuiteTests(unittest.TestCase):
         self.assertFalse(selected_case(o, "replication.sync", CASES["replication.sync"][1]))
         o.include_internal = True
         self.assertTrue(visible(o, "_FT.DEBUG|HELP"))
+
+    def test_deprecated(self):
+        from types import SimpleNamespace
+
+        from .profiles import add_scenario
+        from .visibility import deprecated, selected_case, visible
+
+        o = SimpleNamespace(include_internal=True, profile={"deprecated_commands": ["OLD"]})
+        for name in ("OLD|SUB", "FT.CONFIG|GET", "QUIT", "CLUSTER|SLOTS", "HMSET"):
+            self.assertFalse(visible(o, name))
+        self.assertFalse({cmd for _, targets in CASES.values() for cmd in targets if deprecated(cmd)})
+        self.assertTrue(visible(o, "CLUSTER|SHARDS"))
+        o.only = []
+        o.profile["deprecated_commands"].append("CUSTOM|LEGACY")
+        for command in ("CLUSTER SLOTS", "CUSTOM LEGACY"):
+            cases = {}
+            add_scenario(cases, "old", [{"send": command.split(), "expect": []}],
+                         retired=o.profile["deprecated_commands"])
+            self.assertFalse(selected_case(o, "profile.old", cases["profile.old"][1]))
 
     def test_reject_malformed_frames(self):
         for raw in (

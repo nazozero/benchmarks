@@ -16,7 +16,8 @@
 中 SYSCMD、内部标志及明确的 internal command 描述，另排除下划线私有命名空间、BF.DEBUG、
 CF.DEBUG 和 Sentinel 节点投票接口。第三方可在配置中追加 internal_commands 数组，以大写命令名
 或 PARENT|CHILD 表示。服务端 COMMAND 返回的原始日志保留完整内容，主动请求和展示清单独立过滤。
-文档公开的诊断、管理、已弃用及可选命令继续列出，包括 SCRIPT DEBUG、JSON.DEBUG、SENTINEL DEBUG。
+废弃指令不执行、不列入覆盖表，使用 --include-internal 也不恢复。以 Redis 8.12.0 的 deprecated_since、DEPRECATED 和旧版 Search 接口清单为准。其他服务可用 deprecated_commands 数组追加命令或 PARENT|CHILD。
+现行公开诊断、管理及可选命令继续列出，包括 SCRIPT DEBUG、JSON.DEBUG、SENTINEL DEBUG。
 若用例包含私有目标，默认跳过整项。已将公共断言与内部断言分开注册。
 
 测试人员可单独运行以下命令。内部范围与公开范围的报告禁止混合对比。
@@ -28,7 +29,7 @@ python3 -B -m correctness --include-internal --only search.internal-availability
 
 ### 参考实现复核
 
-准备可信、已编译的 Redis 8.12.0 独立源码目录。下面第一条检查命令清单增删、内部分类与空 PEL
+准备可信、已编译的 Redis 8.12.0 独立源码目录。下面第一条检查命令清单增删、内部与废弃分类、空 PEL
 回复定义。第二条还需要 Tcl，执行上游自身的三个测试单元，采用回环 TCP 并禁用 Unix socket。
 只在可丢弃的独立目录内运行。输出保存命令定义摘要、测试与程序哈希、运行参数、日志及完成标志。
 
@@ -211,7 +212,7 @@ PARTIAL 表示仅部分通过，REVIEW 需追溯失败用例，UNTESTED 包括�
 请求、回复及断开，二进制采用 Base64。plan.json、result.json、server.log 和 failure.txt
 供复查。日志包含启动参数与合成测试数据，发布前检查路径和敏感信息。
 
-gaps.txt 固定上一版 Nazo-State 报告中 302 个 UNTESTED 名称。单元测试检查每项均有注册目标。
+gaps.txt 固定上一版 Nazo-State 报告中 302 个 UNTESTED 名称。单元测试检查未废弃项均有注册目标。
 注册、已发送、验证通过分别统计。父命令、子命令分别计数。部分命令仅检查错误边界或帮助，
 PASS 不表示验证了所有选项。302 项历史清单含内部接口，新版公开清单不以此为分母。
 如需核对旧清单请单独运行 --include-internal。内部 Search 入口明确拒绝操作时记录 UNVERIFIED。

@@ -12,11 +12,11 @@ def fields(row):
     return dict(zip(row[::2], row[1::2]))
 
 
-def follow(t, command="REPLICAOF"):
+def follow(t):
     a = t.node("primary")
     b = t.node("replica")
     a.db.check("SET seed initial", b"OK")
-    b.db.check((command, "127.0.0.1", a.port), b"OK")
+    b.db.check(("REPLICAOF", "127.0.0.1", a.port), b"OK")
     eventually(lambda: b"master_link_status:up" in b.db("INFO", "replication"), 18)
     eventually(lambda: b.db("GET", "seed") == b"initial", 8)
     return a, b
@@ -41,13 +41,13 @@ def replicate(t):
     a.db.check("GET x", b"1")
 
 
-@labcase("replication.reconnect", "SLAVEOF")
+@labcase("replication.reconnect", "REPLICAOF")
 def reconnect(t):
-    a, b = follow(t, "SLAVEOF")
+    a, b = follow(t)
     b.stop(crash=True)
     a.db.check("SET missed suffix", b"OK")
     b.start()
-    b.db.check(("SLAVEOF", "127.0.0.1", a.port), b"OK")
+    b.db.check(("REPLICAOF", "127.0.0.1", a.port), b"OK")
     eventually(lambda: b"master_link_status:up" in b.db("INFO", "replication"), 18)
     eventually(lambda: b.db("GET", "missed") == b"suffix")
     b.db.check("GET seed", b"initial")
@@ -107,7 +107,7 @@ for command in ("SYNC", "PSYNC"):
 
 @labcase(
     "cluster.slot-map",
-    "CLUSTER CLUSTER|MYID CLUSTER|MYSHARDID CLUSTER|INFO CLUSTER|HELP CLUSTER|ADDSLOTS CLUSTER|ADDSLOTSRANGE CLUSTER|DELSLOTS CLUSTER|DELSLOTSRANGE CLUSTER|FLUSHSLOTS CLUSTER|SLOTS CLUSTER|SHARDS CLUSTER|KEYSLOT",
+    "CLUSTER CLUSTER|MYID CLUSTER|MYSHARDID CLUSTER|INFO CLUSTER|HELP CLUSTER|ADDSLOTS CLUSTER|ADDSLOTSRANGE CLUSTER|DELSLOTS CLUSTER|DELSLOTSRANGE CLUSTER|FLUSHSLOTS CLUSTER|SHARDS CLUSTER|KEYSLOT",
 )
 def slot_map(t):
     n = t.node("node", "cluster")
@@ -121,11 +121,11 @@ def slot_map(t):
         )
     c.check("CLUSTER ADDSLOTS 1 2", b"OK")
     c.check("CLUSTER ADDSLOTSRANGE 3 5", b"OK")
-    eq(c("CLUSTER", "SLOTS")[0][:2], [1, 5])
+    eq(fields(c("CLUSTER", "SHARDS")[0])[b"slots"], [1, 5])
     eq(len(c("CLUSTER", "SHARDS")), 1)
     c.check("CLUSTER DELSLOTS 1", b"OK")
     c.check("CLUSTER DELSLOTSRANGE 4 5", b"OK")
-    eq(c("CLUSTER", "SLOTS")[0][:2], [2, 3])
+    eq(fields(c("CLUSTER", "SHARDS")[0])[b"slots"], [2, 3])
     c.check("CLUSTER FLUSHSLOTS", b"OK")
     eq(b"cluster_slots_assigned:0" in c("CLUSTER", "INFO").splitlines(), True)
 
@@ -243,20 +243,15 @@ def takeover(t):
     b.db.check("GET after", b"active")
 
 
-def replicas(cmd):
-    @labcase("cluster." + cmd.lower(), "CLUSTER|" + cmd)
-    def inspect(t):
-        a = full(t)
-        b = t.node("other", "cluster")
-        meet(a, b)
-        aid = a.db("CLUSTER", "MYID")
-        bid = b.db("CLUSTER", "MYID")
-        b.db.check(("CLUSTER", "REPLICATE", aid), b"OK")
-        eventually(lambda: any(bid in row for row in a.db("CLUSTER", cmd, aid)), 20)
-
-
-for op in ("SLAVES", "REPLICAS"):
-    replicas(op)
+@labcase("cluster.replicas", "CLUSTER|REPLICAS")
+def replicas(t):
+    a = full(t)
+    b = t.node("other", "cluster")
+    meet(a, b)
+    aid = a.db("CLUSTER", "MYID")
+    bid = b.db("CLUSTER", "MYID")
+    b.db.check(("CLUSTER", "REPLICATE", aid), b"OK")
+    eventually(lambda: any(bid in row for row in a.db("CLUSTER", "REPLICAS", aid)), 20)
 
 
 @labcase("cluster.ask", "CLUSTER|SETSLOT ASKING")
@@ -360,7 +355,7 @@ def vote(t):
 
 
 def promote(automatic):
-    cmd = "SENTINEL|REPLICAS SENTINEL|SLAVES"
+    cmd = "SENTINEL|REPLICAS"
 
     @labcase(
         "sentinel." + ("crash" if automatic else "failover"), cmd if automatic else "SENTINEL|FAILOVER"
@@ -370,13 +365,12 @@ def promote(automatic):
         a.db.check("SET mark protected", b"OK")
         a.db.check("WAIT 1 3000", 1)
         c = monitor(t, a).db
-        for sub in ("REPLICAS", "SLAVES"):
-            eventually(
-                lambda: any(
-                    fields(r)[b"port"] == str(b.port).encode() for r in c("SENTINEL", sub, "test")
-                ),
-                20,
-            )
+        eventually(
+            lambda: any(
+                fields(r)[b"port"] == str(b.port).encode() for r in c("SENTINEL", "REPLICAS", "test")
+            ),
+            20,
+        )
 
         def eligible():
             row = fields(c("SENTINEL", "REPLICAS", "test")[0])

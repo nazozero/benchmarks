@@ -252,39 +252,10 @@ for family, setup in [
     info(family, setup)
 
 
-def configuration(op):
-    @case(
-        "search.config-" + op.lower(), op + " " + " ".join(op + "|" + s for s in ("GET", "SET", "HELP"))
-    )
-    def check(t):
-        c = t.db
-        c.check((op, "SET", "TIMEOUT", 321), ok)
-        c.check((op, "GET", "TIMEOUT"), [[b"TIMEOUT", b"321"]])
-        eq(c(op, "HELP", "TIMEOUT")[0][-1], b"321")
-
-
-for op in ("FT.CONFIG", "_FT.CONFIG"):
-    configuration(op)
-
-
 def index(c):
     c.check("FT.CREATE i ON HASH PREFIX 1 doc: SCHEMA title TEXT tag TAG", ok)
     for i in range(4):
         c.check(("HSET", "doc:" + str(i), "title", "alpha", "tag", "red"), 2)
-
-
-@case("search.docs", "FT.ADD FT.GET FT.MGET FT.SAFEADD FT.DEL FT.DROP")
-def docs(t):
-    c = t.db
-    index(c)
-    c.check("FT.ADD i doc:a 1 FIELDS title one", ok)
-    c.check("FT.SAFEADD i doc:b 1 FIELDS title two", ok)
-    c.check("FT.GET i doc:a", [b"title", b"one"])
-    c.check("FT.MGET i doc:b doc:a", [[b"title", b"two"], [b"title", b"one"]])
-    c.check("FT.DEL i doc:b DD", 1)
-    c.check("EXISTS doc:b", 0)
-    c.check("FT.DROP i KEEPDOCS", ok)
-    c.check("EXISTS doc:a", 1)
 
 
 @case(
@@ -402,12 +373,6 @@ def catalog(t):
     names = t.db("_FT.DEBUG", "HELP")
     eq(len(names), len(set(names)))
     eq(b"INDEXES" in names, True)
-
-
-@case("search.synadd", "FT.SYNADD")
-def legacy(t):
-    index(t.db)
-    eq(isinstance(t.db("FT.SYNADD", "i", "x", "y"), int), True)
 
 
 @case("scripting.eval", "EVAL")

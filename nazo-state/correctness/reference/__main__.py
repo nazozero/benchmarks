@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 from ..__main__ import digest
-from ..visibility import SYSTEM
+from ..visibility import DEPRECATED, SYSTEM
 
 SUITES = ("unit/type/stream-cgroups", "unit/pubsub", "unit/wait")
 
@@ -14,12 +14,15 @@ SUITES = ("unit/type/stream-cgroups", "unit/pubsub", "unit/wait")
 def inspect(root):
     upstream = {}
     private = set()
+    deprecated = set()
     for file in sorted((root / "src/commands").glob("*.json")):
         for key, item in json.loads(file.read_bytes()).items():
             name = (item.get("container", "") + "|" + key).lstrip("|").upper()
             if name in upstream:
                 raise ValueError("duplicate identifier " + name)
             upstream[name] = digest(file)
+            if item.get("deprecated_since") or "DEPRECATED" in item.get("doc_flags", []):
+                deprecated.add(name)
             if (
                 "SYSCMD" in item.get("doc_flags", [])
                 or "INTERNAL" in item.get("command_flags", [])
@@ -39,6 +42,8 @@ def inspect(root):
         added=sorted(upstream.keys() - local),
         removed=sorted(local - upstream.keys()),
         private=sorted(private),
+        deprecated=sorted(deprecated),
+        deprecation_changes=sorted(deprecated ^ DEPRECATED),
         classification_changes=sorted(private ^ SYSTEM),
         empty_pending_matches=matches,
         command_files=upstream,
