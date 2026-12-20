@@ -1,4 +1,9 @@
 {
+  "tls": {
+    "args": ["--bind", "127.0.0.1", "--port", "0", "--tls-port", "{port}",
+             "--tls-cert-file", "{cert}", "--tls-key-file", "{key}",
+             "--tls-auth-clients", "no", "--dir", "{dir}", "--threads", "2", "--update-check", "no"]
+  },
   "cluster": {
     "args": [
       "--cluster-enabled",

@@ -73,7 +73,8 @@ def exchange(t, group, negative=None):
                 proc.kill()
     log = err.decode(errors="replace")
     t.trace.event("tls", "handshake", [group, negative, log, bytes(data)])
-    if re.search("cannot be set|invalid group|unknown option|group .* cannot|unsupported group", log, re.I):
+    if re.search(r"cannot be set|invalid group|unknown option|group .* cannot|unsupported group"
+                 r"|SSL_CONF_cmd\(-groups", log, re.I):
         raise Unverified(log[:600])
     if negative:
         reason = "hostname mismatch" if negative == "hostname" else "self.signed certificate"
@@ -99,7 +100,7 @@ def register(name, group):
         with socket.create_connection(("127.0.0.1", t.port), timeout=t.options.timeout) as sock:
             try:
                 sock.sendall(pack(["PING"]))
-                if sock.recv(64).startswith(b"+"):
+                if sock.recv(64).startswith((b"+", b"-", b"$", b":", b"*")):
                     raise AssertionError("plaintext accepted on TLS listener")
             except (ConnectionResetError, BrokenPipeError):
                 pass

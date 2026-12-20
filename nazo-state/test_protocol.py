@@ -42,7 +42,7 @@ class Protocol(unittest.TestCase):
     def test_tls_profiles(self):
         from types import SimpleNamespace
         from correctness.profiles import applicability, preset, validate
-        for name in ('redis', 'valkey'):
+        for name in ('redis', 'valkey', 'kividb'):
             spec = preset(name)
             validate(spec)
             self.assertIsNone(applicability(SimpleNamespace(engine=name, profile=spec), 'tls.hybrid'))

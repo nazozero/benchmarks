@@ -293,7 +293,7 @@ python3 -B -m correctness.endurance.stream --engine nazo --out runs/lag --soak-s
 另测错误主机名、不信任证书和明文 PING。证书采用 ECDSA P-256，后量子范围限于密钥交换。
 握手日志在 events.jsonl，私钥随临时目录清理。TLS 行独立于明文命令覆盖率。
 
-Redis 和 Valkey 预设已提供启动参数。用下列命令单独运行，inventory 仍用明文临时实例。
+Redis、Valkey 和启用 TLS 的 KiviDB 预设已提供启动参数。用下列命令单独运行，inventory 仍用明文临时实例。
 
 ```sh
 python3 -m correctness --engine redis --only tls. --out runs/redis-tls -- \
