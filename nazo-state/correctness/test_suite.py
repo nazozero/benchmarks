@@ -69,8 +69,9 @@ class SuiteTests(unittest.TestCase):
             ("valkey", False, True),
         ):
             spec = SimpleNamespace(engine=adapter, profile={})
-            self.assertEqual(applicability(spec, "storage.fault-always-full") is None, wal)
-            self.assertEqual(applicability(spec, "storage.aof-always-eio") is None, aof)
+            self.assertEqual(applicability(spec, "storage.checkpoint") is None, wal)
+            self.assertEqual(applicability(spec, "storage.waitaof") is None, aof)
+            self.assertIsNone(applicability(spec, "storage.fault-always-eio"))
             self.assertIsNone(applicability(spec, "command.strings"))
         generic = SimpleNamespace(engine="resp", profile={})
         self.assertEqual(applicability(generic, "storage.waitaof")[0], "UNVERIFIED")
@@ -98,3 +99,43 @@ class SuiteTests(unittest.TestCase):
             add_scenario(registry, "../invalid", [{"send": ["GET", "a"], "expect": None}])
         with self.assertRaises(ValueError):
             add_scenario(registry, "empty", [])
+
+    def test_declarative_roles(self):
+        from types import SimpleNamespace
+
+        from .harness import free_port
+        from .lab import cluster_ports
+        from .profiles import applicability, preset, validate
+
+        for engine in ("redis", "valkey", "nazo", "kividb"):
+            validate(preset(engine))
+        spec = preset("kividb")
+        opts = SimpleNamespace(engine="resp", profile=spec, sentinel_bin=None)
+        self.assertIsNone(applicability(opts, "cluster.ask"))
+        self.assertIsNone(applicability(opts, "storage.fault-always-full"))
+        self.assertEqual(applicability(opts, "sentinel.crash")[0], "UNVERIFIED")
+        opts.sentinel_bin = "/opt/example"
+        self.assertIsNone(applicability(opts, "sentinel.crash"))
+        spec["sentinel"] = False
+        self.assertEqual(applicability(opts, "sentinel.crash")[0], "N/A")
+        port, bus = cluster_ports(free_port(), 10000)
+        self.assertEqual(bus - port, 10000)
+
+    def test_unsafe_storage_selection(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+
+        from .harness import Unverified
+        from .profiles import validate
+        from .storage import log_file
+
+        for path in ("/tmp/shared", "../../data", ""):
+            with self.assertRaises(ValueError):
+                validate({"storage": {"log": path, "modes": {}}})
+        with TemporaryDirectory() as d:
+            opts = SimpleNamespace(profile={"storage": {"log": "*.aof"}})
+            n = SimpleNamespace(work=Path(d), lab=SimpleNamespace(options=opts))
+            for f in ("one", "two"):
+                (n.work / (f + ".aof")).write_bytes(b"test")
+            with self.assertRaises(Unverified):
+                log_file(n)

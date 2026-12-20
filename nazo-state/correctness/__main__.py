@@ -148,6 +148,7 @@ def main():
     p.add_argument("--soak-seconds", type=int, default=300)
     p.add_argument("--engine", choices=ADAPTERS)
     p.add_argument("--profile")
+    p.add_argument("--sentinel-bin")
     p.add_argument("--label")
     p.add_argument("--steps", type=int, default=500)
     p.add_argument("--timeout", type=float, default=5)
@@ -159,6 +160,11 @@ def main():
     configure(o, CASES)
     if o.argv[:1] == ["--"]:
         o.argv.pop(0)
+    if o.sentinel_bin:
+        o.sentinel_bin = str(Path(o.sentinel_bin).resolve(strict=True))
+        o.sentinel_sha256 = digest(Path(o.sentinel_bin))
+    if o.argv:
+        o.argv[1:1] = o.profile.get("launch", [])
     if not o.argv or not Path(o.argv[0]).is_absolute() or "{port}" not in " ".join(o.argv):
         p.error("provide absolute foreground executable with {port}")
     if o.messages < 4 or o.steps < 9 or min(o.timeout, o.deadline, o.soak_seconds) <= 0:
@@ -196,7 +202,8 @@ def main():
     summary = dict(
         cases=collections.Counter(r["status"] for r in results),
         commands=collections.Counter(row[2] for row in rows),
-        unchanged=digest(binary) == meta["binary_sha256"],
+        unchanged=digest(binary) == meta["binary_sha256"]
+        and (not o.sentinel_bin or digest(Path(o.sentinel_bin)) == o.sentinel_sha256),
     )
     print(json.dumps(summary))
     (o.out / "summary.json").write_text(json.dumps(summary, indent=2))

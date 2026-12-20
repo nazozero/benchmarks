@@ -4,6 +4,7 @@ import contextlib
 import fcntl
 import os
 import signal
+import socket
 import subprocess
 import tempfile
 from pathlib import Path
@@ -18,6 +19,21 @@ def labcase(name, commands):
         return case(name, commands)(fn)
 
     return register
+
+
+def cluster_ports(port, offset):
+    for _ in range(128):
+        bus = port + offset if offset else free_port()
+        if bus <= 65535 and bus != port:
+            with socket.socket() as sock:
+                try:
+                    sock.bind(("127.0.0.1", bus))
+                except OSError:
+                    pass
+                else:
+                    return port, bus
+        port = free_port()
+    raise RuntimeError("no available cluster port pair")
 
 
 class Node:
@@ -118,43 +134,28 @@ class Lab:
         return n.start(env)
 
     def arguments(self, n):
+        spec = self.options.profile
+        if n.mode == "cluster" and n.generation == 1:
+            n.port, n.bus = cluster_ports(n.port, spec["cluster"].get("bus_offset"))
         args = [
             s.replace("{port}", str(n.port)).replace("{dir}", str(n.work)) for s in self.options.argv
         ]
-        if n.mode == "cluster":
-            if not self.nazo and not any(
-                args[i : i + 2] == ["--bind", "127.0.0.1"] for i in range(len(args))
-            ):
-                raise RuntimeError("cluster lab requires explicit loopback binding")
-            if self.nazo or self.options.engine == "redis":
-                args += ["--cluster-bus-port-protected-mode", "no"]
-            if n.generation == 1:
-                n.bus = free_port()
-                while n.bus == n.port:
-                    n.bus = free_port()
-            args += [
-                "--cluster-enabled",
-                "yes",
-                "--cluster-port",
-                str(n.bus),
-                "--cluster-config-file",
-                "nodes.conf",
-                "--cluster-node-timeout",
-                "1500",
-            ]
-        if n.mode == "sentinel":
-            if self.nazo:
-                args += ["--sentinel", "--sentinel-config-file", str(n.work / "state.json")]
-            else:
-                cfg = n.work / "sentinel.conf"
-                if not cfg.exists():
-                    cfg.write_text(f"port {n.port}\nbind 127.0.0.1\ndir {n.work}\n")
-                args = [args[0], str(cfg), "--sentinel"]
+        values = dict(port=n.port, dir=str(n.work), config=str(n.work / "role.conf"))
+        if n.mode in ("cluster", "sentinel"):
+            role = spec[n.mode]
+            if n.mode == "cluster":
+                values["bus"] = n.bus
+            if not role.get("inherit", n.mode == "cluster"):
+                args = args[:1]
+            if role.get("external"):
+                args[0] = self.options.sentinel_bin
+            if role.get("config") and n.generation == 1:
+                Path(values["config"]).write_text(role["config"].format_map(values))
+            args.extend(s.format_map(values) for s in role["args"])
+            if not any("127.0.0.1" in x for x in [*args, role.get("config", "")]):
+                raise ValueError("topology requires explicit loopback binding")
         if n.mode in ("always", "everysec", "no"):
-            if self.nazo:
-                args += ["state", "--appendfsync", n.mode]
-            else:
-                args += ["--appendonly", "yes", "--appendfsync", n.mode]
+            args.extend(s.format_map(values) for s in spec["storage"]["modes"][n.mode])
         if n.mode == "config" and not self.nazo:
             cfg = n.work / "server.conf"
             if not cfg.exists():

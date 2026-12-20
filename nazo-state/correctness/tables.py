@@ -36,7 +36,8 @@ tr:hover{background:#e2eff8}</style><h1>RESP verification</h1>""")
 
 
 def report(options, results, rows):
-    head = ["case", "status", "seconds", "reason", "targets", "exercised"]
+    external = (options.profile.get("sentinel") or {}).get("external")
+    head = ["case", "status", "seconds", "reason", "targets", "exercised", "context", "observations"]
     data = [
         [
             r["name"],
@@ -45,6 +46,8 @@ def report(options, results, rows):
             r.get("error", ""),
             " ".join(r["targets"]),
             " ".join(r["exercised"]),
+            "external Sentinel" if external and r["name"].startswith("sentinel.") else "",
+            str(r["value"]) if isinstance(r.get("value"), dict) else "",
         ]
         for r in results
     ]

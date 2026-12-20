@@ -9,28 +9,9 @@ from .gate import verify
 from .tables import render, write_csv
 
 
-def persistence(runs, plans):
-    common = {
-        "always / delay sync": ("fault-always-delay", "aof-always-delay"),
-        "always / sync EIO": ("fault-always-eio", "aof-always-eio"),
-        "always / write ENOSPC": ("fault-always-full", "aof-always-full"),
-        "offline torn tail": ("torn-tail", "aof-torn-tail"),
-        "explicit sync + recovery": ("checkpoint", "waitaof"),
-        "log compaction + recovery": ("checkpoint", "rewrite"),
-    }
-    for mode in ("always", "everysec", "no"):
-        common["SIGKILL / " + mode] = ("crash-" + mode,) * 2
-    rows = []
-    for label, (wal, aof) in common.items():
-        cells = []
-        for run, plan in zip(runs, plans):
-            if plan["engine"] == "resp":
-                cells.append("UNVERIFIED")
-                continue
-            key = "storage." + (wal if plan["engine"] == "nazo" else aof)
-            cells.append(run.get(key, {}).get("status", "NOT RUN"))
-        rows.append([label, *cells, wal, aof])
-    return rows
+def persistence(runs):
+    keys = sorted({key for run in runs for key in run if key.startswith("storage.")})
+    return [[key, *[run.get(key, {}).get("status", "NOT RUN") for run in runs]] for key in keys]
 
 
 def compare(folders, out):
@@ -42,8 +23,19 @@ def compare(folders, out):
     sections = []
     sources = []
     for p in plans:
-        sources.append([p["label"], p["engine"], p["soak_seconds"], p["steps"], p["binary_sha256"]])
-    sections.append(("Runs", ["Name", "Adapter", "Soak (s)", "Steps", "SHA256"], sources))
+        sources.append(
+            [
+                p["label"],
+                p["engine"],
+                p["soak_seconds"],
+                p["steps"],
+                p["binary_sha256"],
+                p.get("sentinel_bin") or "",
+            ]
+        )
+    sections.append(
+        ("Runs", ["Name", "Adapter", "Soak (s)", "Steps", "SHA256", "External Sentinel"], sources)
+    )
     if any(
         (p["sources"], p["catalog_sha256"]) != (plans[0]["sources"], plans[0]["catalog_sha256"])
         for p in plans
@@ -56,8 +48,8 @@ def compare(folders, out):
             with (folder / (table + ".csv")).open(newline="") as f:
                 runs.append({r[key]: r for r in csv.DictReader(f)})
         if table == "cases":
-            disk = persistence(runs, plans)
-            cols = ["Observation", *names, "WAL case", "AOF case"]
+            disk = persistence(runs)
+            cols = ["Observation", *names]
             write_csv(out / "persistence.csv", cols, disk)
             sections.append(("Persistence by adapter", cols, disk))
         head = [key, *names, "Details"]
@@ -67,6 +59,7 @@ def compare(folders, out):
             notes = []
             for name, c in zip(names, cells):
                 note = c.get("reason") or c.get("observation") or c.get("open_cases")
+                note = " ".join(filter(None, [c.get("context"), note, c.get("observations")]))
                 if note:
                     notes.append(name + " — " + note)
             rows.append([k, *[c.get("status", "NOT RUN") for c in cells], " · ".join(notes)])

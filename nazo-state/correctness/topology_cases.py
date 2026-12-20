@@ -87,7 +87,10 @@ def handshake(cmd):
         eq(0 < length < 16 * 1024 * 1024, True)
         blob = c.f.read(length)
         eq(len(blob), length)
-        eq(blob.startswith((b"REDIS", b"VALKEY")), True)
+        cfg = t.options.profile.get("storage") or {}
+        magic = cfg.get("magic", ["REDIS", "VALKEY"])
+        c.log("snapshot-prefix", blob[:12])
+        eq(blob.startswith(tuple(x.encode() for x in magic)), True)
         c.log("replication-snapshot", length)
         n.db.check("SET tail after", b"OK")
         for _ in range(10):
@@ -140,7 +143,7 @@ def full(t):
 
 @labcase(
     "cluster.keys",
-    "CLUSTER|COUNTKEYSINSLOT CLUSTER|GETKEYSINSLOT READONLY READWRITE ASKING RESTORE-ASKING",
+    "CLUSTER|COUNTKEYSINSLOT CLUSTER|GETKEYSINSLOT READONLY READWRITE ASKING",
 )
 def keys(t):
     n = full(t)
@@ -153,6 +156,12 @@ def keys(t):
     slot = c("CLUSTER", "KEYSLOT", "{k}a")
     c.check(("CLUSTER", "COUNTKEYSINSLOT", slot), 2)
     eq(sorted(c("CLUSTER", "GETKEYSINSLOT", slot, 10)), [b"{k}a", b"{k}b"])
+
+
+@labcase("cluster.restore-asking", "RESTORE-ASKING")
+def restore_asking(t):
+    c = full(t).db
+    c.check("SET {k}a a", b"OK")
     blob = c("DUMP", "{k}a")
     c.check(("RESTORE-ASKING", "{k}c", 0, blob), b"OK")
     c.check("GET {k}c", b"a")
@@ -180,7 +189,8 @@ def reset(t):
 
 
 def meet(a, b):
-    a.db.check(("CLUSTER", "MEET", "127.0.0.1", b.port, b.bus), b"OK")
+    bus = [b.bus] if a.lab.options.profile["cluster"].get("meet_bus", True) else []
+    a.db.check(("CLUSTER", "MEET", "127.0.0.1", b.port, *bus), b"OK")
     for x, y in ((a, b), (b, a)):
         ident = y.db("CLUSTER", "MYID")
         eventually(lambda: ident in x.db("CLUSTER", "NODES"), 15)

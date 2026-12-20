@@ -26,7 +26,7 @@ python3 -B -m correctness.compare --out runs/comparison runs/nazo runs/redis run
 ```
 
 合并工具核对各报告文件清单，按用例名和指令名合并，另列 persistence.csv。
-该表按持久化行为对齐不同适配器的用例，保留实际用例名称。检查点用例同时覆盖显式同步和日志整理，
+该表逐行对齐共用的持久化用例，检查点和 AOF 重写各自独立显示，
 不应据此推断两者所用算法或持久性窗口相同。重复的标签需在启动时用 --label 区分。
 同名 profile 用例横向比较前请核对 plan.json 中的断言。只运行部分测试时，表外项目没有结论。
 
@@ -48,7 +48,7 @@ python3 -B -m correctness.compare --out runs/comparison runs/nazo runs/redis run
 普通指令、事务、并发、阻塞、订阅和复制等用例直接使用 RESP。COMMAND 仅作为声明来源，
 不可用时标为 unknown，继续发送测试。RESP 定义消息格式。具体命令的内置断言采用 Redis
 兼容语义，协议相同并不保证语义相同。集群启动、Sentinel 和落盘故障等需要专用启动参数，
-通用模式保留 UNVERIFIED。其他引擎需要相应的适配器才能验证这些行为。
+按下方配置声明启动方式和恢复契约后可直接测试，未配置的项目保留 UNVERIFIED。
 
 ```sh
 python3 -B -m correctness --profile correctness/example.json --label my-service --out runs/other \
@@ -63,6 +63,53 @@ not_applicable 按完整用例名给出排除理由，公开对比时必须保�
 数字、数组、布尔值与 null 回复。未知命令不会通过预期错误断言。自定义断言不覆盖内置结果。
 例子见 [example.json](example.json)。对仅提供 RESP 编解码、不提供 KV 语义的工具，请使用
 --only profile. 选择自己的断言。此套件仍要求工具能作为本地 TCP 服务启动。
+
+### 通过配置接入 Cluster、Sentinel、崩溃恢复和故障注入
+
+在 Linux 隔离环境中使用 Python 3.11+。下面的示例使用 KiviDB 1.3.0 和独立的 Redis 8.12.0
+Sentinel 进程，均以前台方式运行。KiviDB 的启动参数已经写入预设。将末尾两个可执行文件
+路径替换为本机绝对路径。在 benchmarks/nazo-state 目录执行。
+
+```sh
+python3 -B -m correctness --profile correctness/presets/kividb.json \
+  --only cluster. --only sentinel. --only replication. --only storage. \
+  --out runs/kividb-ha --sentinel-bin /opt/redis-server -- /opt/kividb
+```
+
+不指定 --sentinel-bin 且未在配置中提供 executable 时，依赖外部 Sentinel 的行标为
+UNVERIFIED。外部模式下 registry 与 diagnostics 检查该 Sentinel 本身，crash 与 failover
+验证它对被测主从的实际切换。不可将此结果表述为被测服务自带 Sentinel。
+取消所有 --only 即可同时执行普通 RESP 用例。可在每次运行时用 --label 区分版本。
+
+接入新服务时复制 [kividb.json](presets/kividb.json) 修改。也可参考 [redis.json](presets/redis.json)、
+[valkey.json](presets/valkey.json) 和 [nazo.json](presets/nazo.json)。--engine 指定内置预设，
+--profile 可按顶层字段覆盖，嵌套对象整体替换。自定义引擎保留默认 resp 并设置 name。
+配置内容随 plan.json 归档，避免将口令等敏感数据写入参数。仅使用可信的配置和二进制。
+
+| JSON 字段 | 约定 |
+| --- | --- |
+| launch | 服务端参数数组，插入可执行文件之后。支持 {port} 和 {dir}，限定回环监听 |
+| cluster | args 为节点追加参数。默认独立分配 {bus}，bus_offset 用于固定端口差。meet_bus 控制 MEET 是否传总线端口 |
+| sentinel | args 为哨兵参数。external 为 true 时用 --sentinel-bin 或 executable，命令行优先。配置内可直接给绝对路径 |
+| 两种角色 | inherit 控制是否沿用 launch 和原参数，集群默认开启，哨兵默认关闭。config 为首次写入的配置内容，args 使用 {config} 引用，重启保留改写结果 |
+| storage.modes | 按 always、everysec、no 指定追加参数。仅选择适用策略，参数支持 {dir} 和 {port} |
+| storage.barriers | 每个策略的 send 和 expect 数组或回复值。缺省时普通崩溃测试只观察重启，不证明同步完成 |
+| storage.commands | 可选扩展 checkpoint、waitaof、rewrite。storage.snapshot 是临时目录中的快照相对路径，magic 是可接受的快照及全量复制头列表 |
+| storage.log | 临时目录内的相对路径或 glob，必须恰好匹配一个非空活动日志。支持单文件、分段增量文件和 WAL |
+| storage.failure | always 同步/写入故障契约。exit 要求进程退出并核对 exit_code。fence 要求故障解除后继续拒写，refusal 默认为 MISCONF |
+| storage.tail_bytes | 离线截短末尾帧的字节数。exact_repair 另检查恢复后的日志等于完整前缀 |
+| storage.test_sync_fence | 对 no 策略的显式屏障注入 EIO，检查后续管线写入未执行 |
+| storage.retry | everysec 写满后通过 send 的回复检查 failed 和 recovered 字段，pending 可配置同步探测请求及预期回复，reply_timeout 在 storage 下指定等待秒数 |
+
+省略某个角色代表未知，设为 false 代表明确不适用。单项排除请在 not_applicable 写明理由。
+仅实现 SET/GET 也可运行 storage.basic-*。storage.crash-* 额外要求哈希、Stream 和消费者组。
+故障测试需要 Linux 动态链接、cc 及可拦截的系统调用。日志目标不唯一或未观察到注入命中不会计为通过。
+直接系统调用、io_uring、mmap、多文件事务、自定义选主协议或不符合现有契约的故障响应仍需要新测试代码。
+
+storage.fault-everysec-full 检查解除写满后能否继续落库。storage.fault-everysec-crash
+在写满未解除时杀进程，分别记录 ack_while_full、reply_seconds、sync_reply 与 probe_present。
+例如 SET 已回复 OK、WAITAOF 返回 [0,0] 且探针重启后消失，表示异步确认有丢失窗口。
+此项 PASS 只说明同步探测符合配置、已同步前缀完好、被拒绝的后续写入未出现。务必同时阅读观测列。
 
 ### 加压与复现
 
@@ -171,7 +218,7 @@ python3 -B -m correctness --engine nazo --out runs/hour --only soak. --soak-seco
   仅在标记存在时匹配临时 state/state.wal 的设备号与 inode。未命中注入点会失败。
   延迟同步时先检查未提前确认，再放行真实系统调用。模拟写满 ENOSPC 和同步 EIO 时，
   取消故障后新连接仍须收到 MISCONF。杀进程重开后必须保留已同步前缀、排除被熔断写入，
-  并能重新写入、同步和再次恢复。AOF 适配器将这些 WAL 专属用例列成 N/A。
+  并能重新写入、同步和再次恢复。显式屏障后的写入隔离仅适用于声明此契约的服务。
 * Redis、Valkey 使用 appendonlydir 下唯一的增量 AOF。用硬链接固定临时目标 inode，
   标记存在时拦截该文件的 write、writev、fsync 或 fdatasync。always 下延迟同步检查回复顺序，
   EIO 和 ENOSPC 需断开且进程以 1 退出，恢复时核验已确认前缀，写满时排除失败写入。

@@ -1,0 +1,101 @@
+{
+  "cluster": {
+    "args": [
+      "--cluster-enabled",
+      "yes",
+      "--cluster-node-timeout",
+      "1500"
+    ],
+    "bus_offset": 10000,
+    "meet_bus": false
+  },
+  "sentinel": {
+    "args": [
+      "{config}",
+      "--sentinel"
+    ],
+    "config": "port {port}\nbind 127.0.0.1\ndir {dir}\n",
+    "external": true
+  },
+  "storage": {
+    "modes": {
+      "always": [
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "always"
+      ],
+      "everysec": [
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "everysec"
+      ]
+    },
+    "barriers": {
+      "everysec": {
+        "send": [
+          "WAITAOF",
+          "1",
+          "0",
+          "4000"
+        ],
+        "expect": [
+          1,
+          0
+        ]
+      }
+    },
+    "snapshot": "dump.kdb",
+    "magic": [
+      "KIVIDB01",
+      "KIVIDBZ1"
+    ],
+    "log": "appendonly.aof",
+    "failure": "exit",
+    "exit_code": 1,
+    "retry": {
+      "send": [
+        "INFO",
+        "persistence"
+      ],
+      "failed": "aof_last_write_status:err",
+      "recovered": "aof_last_write_status:ok",
+      "pending": {
+        "send": [
+          "WAITAOF",
+          "1",
+          "0",
+          "300"
+        ],
+        "expect": [
+          0,
+          0
+        ]
+      }
+    },
+    "tail_bytes": 2,
+    "commands": [
+      "waitaof",
+      "rewrite"
+    ],
+    "reply_timeout": 10
+  },
+  "name": "KiviDB 1.3.0",
+  "launch": [
+    "--bind",
+    "127.0.0.1",
+    "--port",
+    "{port}",
+    "--dir",
+    "{dir}",
+    "--threads",
+    "2",
+    "--update-check",
+    "no"
+  ],
+  "not_applicable": {
+    "storage.crash-no": "appendfsync no aliases everysec",
+    "storage.basic-no": "appendfsync no aliases everysec"
+  }
+}

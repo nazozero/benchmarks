@@ -5,6 +5,7 @@ import json
 import os
 import select
 import subprocess
+import time
 from pathlib import Path
 
 from .harness import Unverified, eventually
@@ -30,6 +31,62 @@ def after_crash(n, label):
     n.start()
 
 
+def settings(n):
+    return n.lab.options.profile["storage"]
+
+
+def decode(v):
+    if isinstance(v, list):
+        return [decode(x) for x in v]
+    return v.encode() if isinstance(v, str) else v
+
+
+def barrier(n, mode, required=False):
+    spec = settings(n).get("barriers", {}).get(mode)
+    if not spec:
+        if required:
+            raise Unverified("missing explicit durability barrier")
+        return
+
+    n.db.check(spec["send"], decode(spec["expect"]))
+
+
+def log_file(n):
+    paths = list(n.work.glob(settings(n)["log"]))
+    if len(paths) != 1:
+        raise Unverified("expected a unique active log")
+    path = paths[0]
+    if (
+        not path.resolve().is_relative_to(n.work)
+        or path.is_symlink()
+        or not path.is_file()
+        or not path.stat().st_size
+    ):
+        raise Unverified("log must be a nonempty private file")
+    return path
+
+
+def hit(path):
+    try:
+        eventually(path.exists)
+    except TimeoutError as exc:
+        raise Unverified("fault interception not observed") from exc
+
+
+def basic(mode):
+    @labcase("storage.basic-" + mode, "SET GET")
+    def verify(t):
+        n = t.node("basic", mode)
+        ledger = {f"key{i}": f"value{i}" for i in range(16)}
+        for k, v in ledger.items():
+            n.db.check(("SET", k, v), b"OK")
+        barrier(n, mode)
+        (t.folder / "ack.json").write_text(json.dumps(ledger))
+        after_crash(n, "disk")
+        for k, v in ledger.items():
+            n.db.check(("GET", k), v.encode())
+
+
 def recovery(mode):
     @labcase("storage.crash-" + mode, "SET MSET INCR DEL HSET XADD XACK XPENDING")
     def check(t):
@@ -49,11 +106,7 @@ def recovery(mode):
             c.check("INCR count", i + 1)
             ledger.append(i)
         (t.folder / "ack.json").write_text(json.dumps(ledger))
-        if mode != "always":
-            if t.nazo:
-                c.check("NZSYNC", b"OK")
-            elif mode == "everysec":
-                c.check("WAITAOF 1 0 3000", [1, 0])
+        barrier(n, mode)
         after_crash(n, "disk")
         c = n.db
         c.check("MGET x y count gone", [b"31", b"31", b"32", None])
@@ -66,6 +119,7 @@ def recovery(mode):
 
 for policy in ("always", "everysec", "no"):
     recovery(policy)
+    basic(policy)
 
 
 @labcase("storage.checkpoint", "NZCHECKPOINT NZSYNC")
@@ -90,9 +144,10 @@ def snapshot(cmd):
             eq(reply, b"OK")
         else:
             eq(b"background saving started" in reply.lower(), True)
-        rdb = n.work / "dump.rdb"
+        rdb = n.work / settings(n)["snapshot"]
         eventually(lambda: rdb.is_file() and rdb.stat().st_size > 0, 10)
-        eq(rdb.read_bytes().startswith((b"REDIS", b"VALKEY")), True)
+        if settings(n).get("magic"):
+            eq(rdb.read_bytes().startswith(tuple(x.encode() for x in settings(n)["magic"])), True)
         c.check("SET k volatile", b"OK")
         after_crash(n, "snapshot")
         n.db.check("GET k", b"snapshot")
@@ -156,134 +211,148 @@ def instrument(t, policy, mode):
     return n
 
 
-def fault(mode, policy):
-    @labcase("storage.fault-" + policy + "-" + mode, "")
-    def check(t):
-        if not t.nazo:
-            raise Unverified("inode fault adapter targets only the Nazo-State WAL")
-        n = instrument(t, policy, mode)
-        os.link(n.work / "state/state.wal", n.work / "fault-target")
-        c = n.db
-        c.check("SET durable base", b"OK")
-        c.check("NZSYNC", b"OK")
-        if policy == "no":
-            c.check("SET pending written", b"OK")
-            c.check("GET pending", b"written")
-        armed = n.work / "armed"
-        injected = n.work / "injected"
-        armed.touch()
-        if mode == "delay":
-            c.send("SET", "delayed", "committed")
-            eventually(injected.exists)
-            eq(bool(select.select([c.sock], [], [], 0.25)[0]), False)
-            armed.unlink()
-            eq(c.recv(), b"OK")
-            eq((n.work / "completed").exists(), True)
-        else:
-            op = ("NZSYNC",) if policy == "no" else ("SET", "uncertain", "value")
-            suffix = ("SET", "suffix", "next-frame")
-            c.log("send", op)
-            c.log("send", suffix)
-            c.sock.sendall(pack(op) + pack(suffix))
-            eventually(injected.exists)
-            try:
-                reply = c.recv()
-            except (EOFError, ConnectionResetError, ReplyError) as e:
-                t.trace.event("failure", "rejected", str(e))
-            else:
-                raise AssertionError(f"success reply after injected error: {reply!r}")
-            armed.unlink()
-            # The fault is over. The instance must still reject writes.
-            observer = n.connect()
-            observer.error("SET frozen forbidden", "MISCONF")
-        after_crash(n, "fault")
-        n.db.check("MGET durable frozen", [b"base", None])
-        suffix = n.db("GET", "suffix")
-        if policy == "no" or mode != "eio":
-            eq(suffix, None)
-        elif suffix is not None:
-            # Ordinary pipeline frames can be durable before a shared sync fails.
-            eq(suffix, b"next-frame")
-            n.db.check("GET uncertain", b"value")
-        if mode == "delay":
-            n.db.check("GET delayed", b"committed")
-        if mode == "full":
-            n.db.check("GET uncertain", None)
-        uncertain = n.db("GET", "uncertain")
-        eq(uncertain in (None, b"value"), True)
-        n.db.check("SET resumed yes", b"OK")
-        n.db.check("NZSYNC", b"OK")
-        after_crash(n, "resumed")
-        n.db.check("GET resumed", b"yes")
-        return dict(
-            injected=mode,
-            policy=policy,
-            uncertain_present=uncertain is not None,
-            suffix_present=suffix is not None,
+def fence(t, mode, policy):
+    n = instrument(t, policy, mode)
+    c = n.db
+    c.check("SET durable base", b"OK")
+    barrier(n, policy, required=policy == "no")
+    os.link(log_file(n), n.work / "fault-target")
+    if policy == "no":
+        c.check("SET pending written", b"OK")
+        c.check("GET pending", b"written")
+    armed = n.work / "armed"
+    injected = n.work / "injected"
+    armed.touch()
+    if mode == "delay":
+        c.send("SET", "delayed", "committed")
+        hit(injected)
+        eq(bool(select.select([c.sock], [], [], 0.25)[0]), False)
+        armed.unlink()
+        eq(c.recv(), b"OK")
+        eq((n.work / "completed").exists(), True)
+    else:
+        op = (
+            tuple(settings(n)["barriers"]["no"]["send"])
+            if policy == "no"
+            else ("SET", "uncertain", "value")
         )
-
-
-for failure in ("delay", "eio", "full"):
-    fault(failure, "always")
-fault("eio", "no")
+        suffix = ("SET", "suffix", "next-frame")
+        c.log("send", op)
+        c.log("send", suffix)
+        c.sock.sendall(pack(op) + pack(suffix))
+        hit(injected)
+        try:
+            reply = c.recv()
+        except (EOFError, ConnectionResetError, ReplyError) as e:
+            t.trace.event("failure", "rejected", str(e))
+        else:
+            raise AssertionError(f"success reply after injected error: {reply!r}")
+        armed.unlink()
+        # The fault is over. The instance must still reject writes.
+        observer = n.connect()
+        observer.error("SET frozen forbidden", settings(n).get("refusal", "MISCONF"))
+    after_crash(n, "fault")
+    n.db.check("MGET durable frozen", [b"base", None])
+    suffix = n.db("GET", "suffix")
+    if policy == "no" or mode != "eio":
+        eq(suffix, None)
+    elif suffix is not None:
+        # Ordinary pipeline frames can be durable before a shared sync fails.
+        eq(suffix, b"next-frame")
+        n.db.check("GET uncertain", b"value")
+    if mode == "delay":
+        n.db.check("GET delayed", b"committed")
+    if mode == "full":
+        n.db.check("GET uncertain", None)
+    uncertain = n.db("GET", "uncertain")
+    eq(uncertain in (None, b"value"), True)
+    n.db.check("SET resumed yes", b"OK")
+    barrier(n, policy, required=policy == "no")
+    after_crash(n, "resumed")
+    n.db.check("GET resumed", b"yes")
+    return dict(
+        injected=mode,
+        policy=policy,
+        uncertain_present=uncertain is not None,
+        suffix_present=suffix is not None,
+    )
 
 
 @labcase("storage.torn-tail", "")
 def torn(t):
-    if not t.nazo:
-        raise Unverified("requires native WAL layout")
     n = t.node("writer", "always")
-    wal = n.work / "state/state.wal"
     n.db.check("SET prefix committed", b"OK")
+    wal = log_file(n)
     prefix = wal.read_bytes()
     n.db.check("MSET x first y second", b"OK")
     n.stop(crash=True)
     original = wal.read_bytes()
     eq(original.startswith(prefix) and len(original) > len(prefix) + 1, True)
     # Construct a damaged fixture offline. Never touch live storage.
-    wal.write_bytes(original[:-1])
+    cut = settings(n)["tail_bytes"]
+    eq(len(original) - cut > len(prefix), True)
+    if log_file(n) != wal or wal.stat().st_nlink != 1:
+        raise Unverified("changed or shared log")
+    wal.write_bytes(original[:-cut])
     n.start()
     n.db.check("MGET prefix x y", [b"committed", None, None])
-    eq(wal.read_bytes(), prefix)
+    if settings(n).get("exact_repair"):
+        eq(wal.read_bytes(), prefix)
     n.db.check("SET repaired good", b"OK")
     after_crash(n, "repaired")
     n.db.check("MGET prefix x y repaired", [b"committed", None, None, b"good"])
-    return dict(prefix=len(prefix), original=len(original), removed=1)
+    return dict(prefix=len(prefix), original=len(original), removed=cut)
 
 
-def aof_file(n):
-    paths = list((n.work / "appendonlydir").glob("*.incr.aof"))
-    if len(paths) != 1 or not paths[0].stat().st_size:
-        raise Unverified("expected one active incremental AOF")
-    return paths[0]
-
-
-def aof_fault(mode, policy="always"):
-    @labcase("storage.aof-" + policy + "-" + mode, "")
+def fault(mode, policy="always", crash=False):
+    @labcase("storage.fault-" + policy + "-" + ("crash" if crash else mode), "")
     def check(t):
+        if policy == "no" or policy == "always" and t.options.profile["storage"]["failure"] == "fence":
+            return fence(t, mode, policy)
         n = instrument(t, policy, mode)
         c = n.db
         c.check("SET durable base", b"OK")
         if policy == "everysec":
-            c.check("WAITAOF 1 0 4000", [1, 0])
-        path = aof_file(n)
+            barrier(n, policy, True)
+            c.sock.settimeout(settings(n).get("reply_timeout", t.options.timeout))
+        path = log_file(n)
         os.link(path, n.work / "fault-target")
         armed = n.work / "armed"
         armed.touch()
+        observed = {}
+        start = time.monotonic()
         c.send("SET", "probe", "value")
-        eventually((n.work / "injected").exists)
+        hit(n.work / "injected")
         if policy == "everysec":
             # An asynchronous write may already have been acknowledged.
             try:
                 eq(c.recv(), b"OK")
+                observed["ack_while_full"] = True
             except ReplyError as error:
-                eq(str(error).startswith("MISCONF"), True)
-            eventually(lambda: b"aof_last_write_status:err" in c("INFO", "persistence"))
-            n.connect().error("SET frozen forbidden", "MISCONF")
+                eq(str(error).startswith(settings(n).get("refusal", "MISCONF")), True)
+                observed["ack_while_full"] = False
+            observed["reply_seconds"] = round(time.monotonic() - start, 3)
+            retry = settings(n)["retry"]
+            eventually(lambda: retry["failed"].encode() in c(*retry["send"]))
+            n.connect().error("SET frozen forbidden", settings(n).get("refusal", "MISCONF"))
+            if crash:
+                if retry.get("pending") and observed["ack_while_full"]:
+                    observed["sync_reply"] = c(*retry["pending"]["send"])
+                # The child dies while writes are still failing. The restarted process
+                # has no preload library. An ACK alone does not guarantee durability.
+                after_crash(n, "while-full")
+                n.db.check("MGET durable frozen", [b"base", None])
+                probe = n.db("GET", "probe")
+                observed["probe_present"] = probe is not None
+                t.trace.event("disk", "crash-observation", observed)
+                eq(probe in (None, b"value"), True)
+                if "sync_reply" in observed:
+                    eq(observed["sync_reply"], decode(retry["pending"]["expect"]))
+                return observed
             armed.unlink()
-            eventually(lambda: b"aof_last_write_status:ok" in c("INFO", "persistence"), 8)
+            eventually(lambda: retry["recovered"].encode() in c(*retry["send"]), 8)
             c.check("SET retried yes", b"OK")
-            c.check("WAITAOF 1 0 4000", [1, 0])
+            barrier(n, policy, True)
             after_crash(n, "recovered")
             n.db.check("MGET frozen retried", [None, b"yes"])
             behavior = "reject-and-retry"
@@ -301,12 +370,12 @@ def aof_fault(mode, policy="always"):
                 pass
             else:
                 raise AssertionError(f"unexpected reply before fail-stop {reply!r}")
-            eq(n.proc.wait(timeout=5), 1)
+            eq(n.proc.wait(timeout=5), settings(n).get("exit_code", 1))
             armed.unlink()
             n.stop()
             (t.folder / "failed.json").write_text(json.dumps(files(n), indent=2))
             n.start()
-            behavior = "exit-1"
+            behavior = f"exit-{n.proc.returncode}"
         n.db.check("GET durable", b"base")
         value = n.db("GET", "probe")
         if policy == "everysec" or mode == "delay":
@@ -317,30 +386,17 @@ def aof_fault(mode, policy="always"):
             eq(value in (None, b"value"), True)
         n.db.check("SET resumed yes", b"OK")
         if policy == "everysec":
-            n.db.check("WAITAOF 1 0 4000", [1, 0])
+            barrier(n, policy, True)
         after_crash(n, "resumed")
         n.db.check("MGET durable resumed frozen", [b"base", b"yes", None])
-        return dict(injected=mode, policy=policy, behavior=behavior, probe_present=value is not None)
+        return dict(
+            injected=mode, policy=policy, behavior=behavior, probe_present=value is not None, **observed
+        )
 
 
 for failure in ("delay", "eio", "full"):
-    aof_fault(failure)
-aof_fault("full", "everysec")
+    fault(failure)
+fault("full", "everysec")
+fault("eio", "no")
 
-
-@labcase("storage.aof-torn-tail", "")
-def aof_tail(t):
-    n = t.node("db", "always")
-    n.db.check("SET prefix committed", b"OK")
-    path = aof_file(n)
-    size = path.stat().st_size
-    n.db.check("MSET x first y second", b"OK")
-    n.stop(crash=True)
-    eq(path.stat().st_size > size + 2, True)
-    with path.open("r+b") as f:
-        f.truncate(path.stat().st_size - 2)
-    n.start()
-    n.db.check("MGET prefix x y", [b"committed", None, None])
-    n.db.check("SET repaired good", b"OK")
-    after_crash(n, "repaired")
-    n.db.check("MGET prefix x y repaired", [b"committed", None, None, b"good"])
+fault("full", "everysec", crash=True)
