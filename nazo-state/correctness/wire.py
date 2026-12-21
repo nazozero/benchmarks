@@ -192,4 +192,4 @@ class Client:
             if not str(e).startswith(prefix) or "unknown command" in str(e).lower():
                 raise
             return
-        raise AssertionError("expected " + prefix + " for " + command)
+        raise AssertionError(f"expected {prefix} for {command}")

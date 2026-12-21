@@ -9,6 +9,18 @@ from ..harness import case
 from ..wire import eq
 
 
+def claim_page(reply):
+    # No entries are deleted in this scenario. Redis 6.2 omitted the deleted-ID array.
+    if type(reply) is not list or len(reply) not in (2, 3):
+        raise AssertionError(f"invalid XAUTOCLAIM page: {reply!r}")
+    if len(reply) == 3:
+        eq(reply[2], [])
+    cursor, entries = reply[:2]
+    if type(cursor) is not bytes or type(entries) is not list or len(entries) > 64:
+        raise AssertionError("invalid XAUTOCLAIM cursor or entries")
+    return cursor, entries
+
+
 @case("endurance.stream", "XGROUP|CREATE XADD XREADGROUP XACK XPENDING XAUTOCLAIM XLEN")
 def backlog(t):
     c, fast, slow = t.db, t.client(), t.client()
@@ -60,8 +72,8 @@ def backlog(t):
     cursor = b"0-0"
     claimed = []
     while True:
-        cursor, batch, deleted = rescue("XAUTOCLAIM", "s", "lag", "rescue", 0, cursor, "COUNT", 64)
-        eq(deleted, [])
+        page = rescue("XAUTOCLAIM", "s", "lag", "rescue", 0, cursor, "COUNT", 64)
+        cursor, batch = claim_page(page)
         claimed.extend(batch)
         if cursor == b"0-0":
             break

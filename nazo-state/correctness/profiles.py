@@ -72,8 +72,6 @@ def applicability(options, name):
             return "N/A", family + " disabled by profile"
     if family == "sentinel" and spec[family].get("external") and not options.sentinel_bin:
         return "UNVERIFIED", "external Sentinel required (--sentinel-bin)"
-    if family == "backup" and adapter == "nazo":
-        return "N/A", "AOF backup contract"
     if family == "storage":
         return storage_status(spec[family], op)
     return None

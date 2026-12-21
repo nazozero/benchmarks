@@ -160,7 +160,12 @@ class Lab:
                 raise ValueError("topology requires explicit loopback binding")
         if n.mode in ("always", "everysec", "no"):
             args.extend(s.format_map(values) for s in spec["storage"]["modes"][n.mode])
-        if n.mode == "config" and not self.nazo:
+        if n.mode == "config" and self.nazo:
+            cfg = n.work / "server.conf"
+            if n.generation == 1:
+                cfg.touch()
+            args.extend(["--config", str(cfg)])
+        elif n.mode == "config":
             cfg = n.work / "server.conf"
             if not cfg.exists():
                 # CONFIG REWRITE persists modules. Supplying them again on restart

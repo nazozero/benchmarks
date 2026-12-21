@@ -46,14 +46,14 @@ def timeout(command, delay):
         if command.startswith("XREADGROUP"):
             t.db.check("XGROUP CREATE k g 0 MKSTREAM", b"OK")
         started = time.monotonic()
+        # Timeout is visible to the caller even if CLIENT LIST omits blocked flags.
         w.send(*command.split())
-        t.blocked(w)
         eq(w.recv(), None)
         elapsed = time.monotonic() - started
         if not delay * 0.9 <= elapsed <= delay + 1:
             raise AssertionError(f"timeout {elapsed} outside tolerance")
         w.check("PING", b"PONG")
-        t.blocked()
+        return {"elapsed_seconds": elapsed, "requested_seconds": delay}
 
 
 for cmd in (

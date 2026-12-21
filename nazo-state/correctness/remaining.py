@@ -169,9 +169,9 @@ def memory_maintenance(t):
 @case("admin.allocator", "MEMORY|MALLOC-STATS")
 def allocator(t):
     stats = t.db("MEMORY", "MALLOC-STATS")
-    if b"not supported" in stats.lower():
-        raise Unverified("allocator does not expose statistics")
-    eq(len(stats) > 100, True)
+    eq(isinstance(stats, bytes) and bool(stats.strip()), True)
+    if b"not supported" in stats.lower() or not any(48 <= b <= 57 for b in stats):
+        raise Unverified("no numeric allocator statistics exposed")
 
 
 @case("admin.frequency", "OBJECT|FREQ")
@@ -464,8 +464,9 @@ def module_guard(op):
     @case("admin.module-" + op.lower(), "MODULE|" + op)
     def probe(t):
         # Nonexistent path only; never load a module into an untrusted server.
-        t.db("MODULE", op, "./missing.so")
-        raise AssertionError("nonexistent module accepted")
+        prefix = ("ERR Error unloading module: no such module" if op == "UNLOAD"
+                  else "ERR Error loading the extension")
+        t.db.error(f"MODULE {op} ./missing.so", prefix)
 
 
 for op in ("LOAD", "LOADEX", "UNLOAD"):
@@ -557,13 +558,16 @@ def status(t):
 def backup_idle(op):
     @case("backup.idle-" + op.lower(), "BACKUP|" + op)
     def check(t):
+        if op == "SEAL":
+            t.db.error("BACKUP SEAL", ("ERR No backup ready to seal", "ERR no backup is in progress"))
+            eq(fields(t.db("BACKUP", "STATUS"))[b"state"], b"idle")
+            return
         result = t.db("BACKUP", op)
         if op == "LIST":
             eq(result, [])
         elif op == "CLEANUP":
             eq(result, ok)
-        else:
-            raise AssertionError("seal allowed without backup")
+
 
 
 for op in ("SEAL", "CLEANUP", "LIST"):

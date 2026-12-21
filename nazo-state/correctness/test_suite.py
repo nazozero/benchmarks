@@ -124,6 +124,65 @@ class SuiteTests(unittest.TestCase):
             self.assertIn("EVAL,unknown,PASS", (out / "coverage.csv").read_text())
             self.assertNotIn("COMMAND", (out / "coverage.csv").read_text())
 
+    def test_timeout_without_client_list(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        run = CASES["blocking.timeout-blpop"][0]
+        w = Mock()
+        t = SimpleNamespace(client=lambda: w)
+        for elapsed, reply in ((0.24, None), (0.01, None), (1.5, None), (0.24, [])):
+            w.recv.return_value = reply
+            with patch("correctness.blocking.time.monotonic", side_effect=[0, elapsed]):
+                if elapsed == 0.24 and reply is None:
+                    self.assertEqual(run(t)["elapsed_seconds"], elapsed)
+                else:
+                    with self.assertRaises(AssertionError):
+                        run(t)
+        w.check.assert_called_once_with("PING", b"PONG")
+
+    def test_backlog_claim_shapes(self):
+        from .endurance.stream import claim_page
+
+        for page in ([b"0-0", []], [b"0-0", [], []]):
+            self.assertEqual(claim_page(page), (b"0-0", []))
+        for page in ([], [b"0-0"], [b"0-0", [], [b"1-0"]], [b"0-0", [], [], []],
+                     [1, []], [b"0-0", None], [b"0-0", [1] * 65]):
+            with self.assertRaises(AssertionError):
+                claim_page(page)
+
+    def test_allocator_diagnostics(self):
+        from types import SimpleNamespace
+        from .harness import Unverified
+        from .remaining import allocator
+
+        allocator(SimpleNamespace(db=lambda *args: b"allocated: 123"))
+        with self.assertRaises(Unverified):
+            allocator(SimpleNamespace(db=lambda *args: b"no per-arena stats."))
+        with self.assertRaises(AssertionError):
+            allocator(SimpleNamespace(db=lambda *args: b""))
+
+    def test_negative_guards(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from .wire import Client
+
+        for name, expected in (("admin.module-load", "ERR Error loading the extension."),
+                               ("admin.module-unload", "ERR Error unloading module: no such module"),
+                               ("backup.idle-seal", "ERR No backup ready to seal")):
+            client = Mock()
+            client.error = lambda command, prefix: Client.error(client, command, prefix)
+            run = CASES[name][0]
+            client.side_effect = [ReplyError(expected), [b"state", b"idle"]]
+            run(SimpleNamespace(db=client))
+            client.side_effect = ReplyError("NOPERM denied")
+            with self.assertRaises(ReplyError):
+                run(SimpleNamespace(db=client))
+            client.side_effect = None
+            client.return_value = b"OK"
+            with self.assertRaises(AssertionError):
+                run(SimpleNamespace(db=client))
+
     def test_protocol(self):
         self.assertEqual(
             pack(["SET", b"\0", b""]), b"*3\r\n$3\r\nSET\r\n$1\r\n\0\r\n$0\r\n\r\n"
@@ -201,6 +260,7 @@ class SuiteTests(unittest.TestCase):
             ("valkey", False, True),
         ):
             spec = SimpleNamespace(engine=adapter, profile={})
+            self.assertIsNone(applicability(spec, "backup.lifecycle"))
             self.assertEqual(applicability(spec, "storage.checkpoint") is None, wal)
             self.assertEqual(applicability(spec, "storage.waitaof") is None, aof)
             self.assertIsNone(applicability(spec, "storage.fault-always-eio"))
