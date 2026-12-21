@@ -149,7 +149,7 @@ def command_status(cmd, relevant):
 
 def coverage(declared, results, catalog):
     for cmd in sorted(
-        declared | catalog | set().union(*(set(r["targets"]) for r in results))
+        (declared or set()) | catalog | set().union(*(set(r["targets"]) for r in results))
     ):
         relevant = [r for r in results if cmd in r["targets"]]
         reached = [r for r in relevant if cmd in r["exercised"]]
@@ -157,7 +157,7 @@ def coverage(declared, results, catalog):
         status = command_status(cmd, relevant)
         yield [
             cmd,
-            cmd in declared if results[0]["status"] == "PASS" else "unknown",
+            cmd in declared if declared is not None else "unknown",
             status,
             len(relevant),
             len(reached),
@@ -176,6 +176,8 @@ def main():
     p.add_argument("--soak-seconds", type=int, default=300)
     p.add_argument("--engine", choices=ADAPTERS)
     p.add_argument("--profile")
+    p.add_argument("--contract-only", action="store_true",
+                   help="run only explicit profile scenarios, without Redis discovery or presets")
     p.add_argument(
         "--include-internal",
         action="store_true",
@@ -193,7 +195,10 @@ def main():
 
     p.add_argument("argv", nargs=argparse.REMAINDER)
     o = p.parse_args()
-    configure(o, CASES)
+    cases = {} if o.contract_only else CASES.copy()
+    configure(o, cases)
+    if o.contract_only and (o.engine != "resp" or not cases):
+        p.error("--contract-only requires a resp profile with scenarios")
     if o.argv[:1] == ["--"]:
         o.argv.pop(0)
     if o.sentinel_bin:
@@ -209,7 +214,9 @@ def main():
         p.error("provide absolute foreground executable with {port}")
     if o.messages < 4 or o.steps < 9 or min(o.timeout, o.deadline, o.soak_seconds) <= 0:
         p.error("messages >=4, steps >=9, other limits positive")
-    o.modules = modules(
+    if o.contract_only and (o.module_dir or o.profile.get("module_dir") or o.profile.get("modules")):
+        p.error("use the server launch arguments for contract-only modules")
+    o.modules = {} if o.contract_only else modules(
         o.argv[0],
         o.engine,
         o.module_dir or o.profile.get("module_dir"),
@@ -217,7 +224,7 @@ def main():
         o.minimal,
     )
     o.argv.extend(arguments(o.modules))
-    selected = {k: v for k, v in CASES.items() if selected_case(o, k, v[1])}
+    selected = {k: v for k, v in cases.items() if selected_case(o, k, v[1])}
     if not selected:
         p.error("empty selection")
     o.out.mkdir(parents=True, exist_ok=False)
@@ -230,7 +237,7 @@ def main():
         sources={
             f.name: digest(f)
             for f in sorted(
-                [*root.glob("*.py"), root / "disk_fault.c", root / "gaps.txt"]
+                [*root.glob("*.py"), root / "report.html", root / "disk_fault.c", root / "gaps.txt"]
             )
         },
         selected=sorted(selected),
@@ -243,12 +250,18 @@ def main():
         raise TimeoutError("case deadline")
 
     signal.signal(signal.SIGALRM, expire)
-    inv = run_case(o, "inventory", inventory, {"COMMAND"})
-    results = [inv] + [run_case(o, name, *selected[name]) for name in sorted(selected)]
-    catalog_names = set(catalog.read_text().split()) if not o.only else set()
+    results = []
+    declared = None
+    if not o.contract_only:
+        inv = run_case(o, "inventory", inventory, {"COMMAND"})
+        results.append(inv)
+        if inv["status"] == "PASS":
+            declared = set(inv["value"])
+    results.extend(run_case(o, name, *selected[name]) for name in sorted(selected))
+    catalog_names = set() if o.only or o.contract_only else set(catalog.read_text().split())
     catalog_names.update(o.profile.get("commands", {}))
     catalog_names = {cmd for cmd in catalog_names if visible(o, cmd)}
-    rows = list(coverage(set(inv.get("value", [])), results, catalog_names))
+    rows = list(coverage(declared, results, catalog_names))
     verify_files(o.modules)
     report(o, results, rows)
     summary = dict(

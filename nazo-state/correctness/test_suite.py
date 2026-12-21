@@ -9,6 +9,121 @@ from .wire import Push, ReplyError, pack, read
 
 
 class SuiteTests(unittest.TestCase):
+    def test_mutant_behaviors(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from .commands import expiry, msetex
+        from .concurrency import snapshot
+        from .wire import eq
+
+        self.assertFalse(linearizable([(1, 2, ("DEL", "k"), False)], None))
+        client = Mock()
+        client.side_effect = lambda op, *args: (b"100", b"0") if op == "TIME" else -1
+        with self.assertRaises(AssertionError):
+            msetex(SimpleNamespace(db=client))
+
+        # A KEEPTTL implementation shortens the absolute deadline by one second.
+        client.side_effect = lambda op, *args: {"TTL": 120, "PTTL": 9000, "PEXPIRETIME": 110000}[op]
+        def check(q, expected):
+            if q == "PEXPIRETIME k":
+                eq(109000, expected)
+        client.check.side_effect = check
+        with self.assertRaisesRegex(AssertionError, "110000"):
+            expiry(SimpleNamespace(db=client))
+
+        for value in (b"initial", b"invented"):
+            client = Mock(return_value=[value, value])
+            t = SimpleNamespace(db=client, client=lambda: client, trace=Mock(),
+                                options=SimpleNamespace(messages=1))
+            with self.assertRaises(AssertionError):
+                snapshot(t)
+
+    def test_contract_comparison(self):
+        from .compare import check_contracts
+
+        plan = dict(sources={}, catalog_sha256="a", contract_only=True,
+                    selected=["profile.a"], seed=1, messages=4, steps=9, soak_seconds=3,
+                    timeout=5, deadline=10, profile={"scenarios": {"a": [{"expect": 1}]}})
+        check_contracts([plan, dict(plan, label="other")])
+        for delta in (dict(seed=2), dict(selected=[]), dict(sources={"x": "y"}),
+                      dict(profile={"not_applicable": {"profile.a": "excluded"}, **plan["profile"]}),
+                      dict(profile={"scenarios": {"a": [{"expect": True}]}})):
+            with self.assertRaises(ValueError):
+                check_contracts([plan, {**plan, **delta}])
+
+    def test_recovery_prefix(self):
+        from .storage import recovered_writes
+
+        self.assertEqual(recovered_writes([b"0", b"0", None, None]), 1)
+        self.assertEqual(recovered_writes([b"31", b"31", b"32", None]), 64)
+        for state in ([b"2", b"3", b"3", None], [b"3", b"3", b"1", None],
+                      [b"3", b"3", b"4", b"yes"]):
+            with self.assertRaises(AssertionError):
+                recovered_writes(state)
+
+    def test_unsynced_setup_loss(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, patch
+
+        from .harness import Unverified
+
+        with TemporaryDirectory() as folder, patch("correctness.storage.after_crash"):
+            t = Mock(folder=Path(folder))
+            client = t.node.return_value.db
+            # Redis everysec observed only the first SET after SIGKILL.
+            client.side_effect = [[[1, [1, 2]]], [None, None, None, b"yes"], [None, None], []]
+            with self.assertRaisesRegex(Unverified, "during setup"):
+                CASES["storage.crash-everysec"][0](t)
+            client.side_effect = [[[1, [1, 2]]], [None, None, None, b"yes"]]
+            with self.assertRaises(AssertionError):
+                CASES["storage.crash-always"][0](t)
+
+    def test_storage_barrier_scope(self):
+        from .profiles import storage_status
+
+        cfg = {"modes": {"no": []}}
+        for kind in ("basic", "crash"):
+            self.assertIsNone(storage_status(cfg, kind + "-no"))
+            self.assertEqual(storage_status(cfg, kind + "-synced-no")[0], "UNVERIFIED")
+            self.assertIsNone(storage_status({**cfg, "barriers": {"no": {}}}, kind + "-synced-no"))
+
+    def test_non_redis_contract(self):
+        import json
+        import subprocess
+        import sys
+        from tempfile import TemporaryDirectory
+
+        # No COMMAND, PING, HELLO or Redis keyspace. A Redis-reserved name is valid here.
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            server = root / "server.py"
+            server.write_text(
+                "import socket, sys\n"
+                "with socket.create_server(('127.0.0.1', int(sys.argv[1]))) as s:\n"
+                "    c, _ = s.accept()\n"
+                "    f = c.makefile('rb')\n"
+                "    for reply in (b'+OK\\r\\n', b'$2\\r\\n\\x00\\xff\\r\\n'):\n"
+                "        n = int(f.readline()[1:])\n"
+                "        args = [f.read(int(f.readline()[1:]) + 2)[:-2] for _ in range(n)]\n"
+                "        assert args == [b'EVAL', b'\\x00\\xff']\n"
+                "        c.sendall(reply)\n"
+                "    f.read()\n"
+            )
+            profile = root / "contract.json"
+            send = ["EVAL", {"hex": "00ff"}]
+            profile.write_text(json.dumps({"scenarios": {"binary": [
+                {"send": send, "expect": "OK"},
+                {"send": send, "wire_hex": "24320d0a00ff0d0a"}]}}))
+            out = root / "run"
+            subprocess.run([sys.executable, "-B", "-m", "correctness", "--contract-only",
+                            "--profile", profile, "--out", out, "--", sys.executable,
+                            server, "{port}"], check=True, capture_output=True,
+                           cwd=Path(__file__).resolve().parents[1], timeout=15)
+            self.assertEqual(json.loads((out / "summary.json").read_text())["cases"], {"PASS": 1})
+            self.assertIn("EVAL,unknown,PASS", (out / "coverage.csv").read_text())
+            self.assertNotIn("COMMAND", (out / "coverage.csv").read_text())
+
     def test_protocol(self):
         self.assertEqual(
             pack(["SET", b"\0", b""]), b"*3\r\n$3\r\nSET\r\n$1\r\n\0\r\n$0\r\n\r\n"

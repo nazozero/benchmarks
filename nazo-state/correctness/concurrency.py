@@ -47,22 +47,50 @@ def increment(t):
     t.db.check("GET k", str(4 * n).encode())
 
 
-@case("concurrent.snapshot", "MSET MGET")
-def snapshot(t):
-    t.db.check("MSET a v b v", b"OK")
+def snapshot(t, command="MSET"):
     clients = [t.client() for _ in range(4)]
 
-    def perform(c, i):
-        for j in range(t.options.messages):
+    def write(c, value):
+        args = (command, "a", value, "b", value)
+        if command == "MSETEX":
+            c.check((command, 2, *args[1:], "EX", 60), 1)
+        else:
+            c.check(args, b"OK")
+
+    def read(c):
+        pair = c("MGET", "a", "b")
+        if type(pair) is not list or len(pair) != 2 or not all(type(v) is bytes for v in pair):
+            raise AssertionError(f"invalid snapshot {pair!r}")
+        eq(pair[0], pair[1])
+        return pair[0]
+
+    # Each round starts from a known value. Reduce the pair to one register.
+    previous = b"initial"
+    write(t.db, previous)
+    for j in range(t.options.messages):
+        def perform(c, i):
+            start = time.monotonic_ns()
             if i % 2:
                 value = f"{i}/{j}".encode()
-                c.check(("MSET", "a", value, "b", value), b"OK")
+                write(c, value)
+                op, reply = ("SET", "pair", value), b"OK"
             else:
-                a, b = c("MGET", "a", "b")
-                eq(a, b)
-                eq(a is not None, True)
+                op, reply = ("GET", "pair"), read(c)
+            return start, time.monotonic_ns(), op, reply
 
-    parallel(clients, perform)
+        history = parallel(clients, perform)
+        final = read(t.db)
+        t.trace.event(-1, "snapshot", [previous, history, final])
+        eq(linearizable(history, final, previous), True)
+        previous = final
+
+
+case("concurrent.snapshot", "MSET MGET")(snapshot)
+
+
+@case("concurrent.msetex-snapshot", "MSETEX MGET")
+def msetex_snapshot(t):
+    snapshot(t, "MSETEX")
 
 
 @case("transaction.watch", "WATCH UNWATCH MULTI EXEC DISCARD")
@@ -118,7 +146,7 @@ def transition(state, cmd):
     raise ValueError(op)
 
 
-def linearizable(history, final):
+def linearizable(history, final, initial=None):
     """A candidate must follow every operation completed before it began."""
     before = [sum(1 << j for j, other in enumerate(history) if other[1] < row[0]) for row in history]
 
@@ -130,11 +158,15 @@ def linearizable(history, final):
             if not mask & (1 << j) or before[j] & mask:
                 continue
             updated, expected = transition(state, cmd)
-            if reply == expected and search(mask ^ (1 << j), updated):
+            try:
+                eq(reply, expected)
+            except AssertionError:
+                continue
+            if search(mask ^ (1 << j), updated):
                 return True
         return False
 
-    return search((1 << len(history)) - 1, None)
+    return search((1 << len(history)) - 1, initial)
 
 
 @case("concurrent.linearizable", "GET SET GETDEL DEL")

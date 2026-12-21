@@ -30,7 +30,7 @@ python3 -B -m correctness --include-internal --only search.internal-availability
 ### 参考实现复核
 
 准备可信、已编译的 Redis 8.12.0 独立源码目录。下面第一条检查命令清单增删、内部与废弃分类、空 PEL
-回复定义。第二条还需要 Tcl，执行上游自身的三个测试单元，采用回环 TCP 并禁用 Unix socket。
+回复定义。第二条还需要 Tcl，执行上游自身的字符串、Stream 消费组、订阅和等待同步四个测试单元，采用回环 TCP 并禁用 Unix socket。
 只在可丢弃的独立目录内运行。输出保存命令定义摘要、测试与程序哈希、运行参数、日志及完成标志。
 
 ```sh
@@ -83,7 +83,9 @@ python3 -B -m correctness.compare --out runs/comparison runs/nazo runs/redis run
 合并工具核对各报告文件清单，按用例名和指令名合并，另列 persistence.csv。
 该表逐行对齐共用的持久化用例，检查点和 AOF 重写各自独立显示，
 不应据此推断两者所用算法或持久性窗口相同。重复的标签需在启动时用 --label 区分。
-同名 profile 用例横向比较前请核对 plan.json 中的断言。只运行部分测试时，表外项目没有结论。
+比较前强制核对套件与目录摘要、模式、选中用例、种子、消息数、步数、时长、超时、所选自定义断言和显式排除项。
+旧报告缺少比较字段时需重跑。不同启动参数、引擎特有功能和同步指令仍需按 plan.json 复核。
+仅执行部分测试时，表外项目没有结论。
 
 | 状态 | 含义 |
 | --- | --- |
@@ -117,8 +119,30 @@ name 指定名称，commands 记录大写指令名和支持声明，不根据声
 not_applicable 按完整用例名给出排除理由，公开对比时必须保留。scenarios 为每项自定义语义
 新建独立实例，逐步发送 send 数组并核对 expect 或完整错误文本 error。支持 UTF-8 字符串、
 数字、数组、布尔值与 null 回复。未知命令不会通过预期错误断言。自定义断言不覆盖内置结果。
-例子见 [example.json](example.json)。对仅提供 RESP 编解码、不提供 KV 语义的工具，请使用
---only profile. 选择自己的断言。此套件仍要求工具能作为本地 TCP 服务启动。
+例子见 [example.json](example.json)。
+
+### 仅验证自定义 RESP 契约
+
+非 Redis 服务使用 `--contract-only` 和 resp 适配器。只运行明确给出的场景，不自动发送
+COMMAND、PING、HELLO，不加载 Redis 模块、命令目录或保留名称规则。指令可见性仅由该配置的
+internal_commands、deprecated_commands 和 --include-internal 控制。每个场景独占一个新进程和连接。
+例如将下面内容保存为 contract.json，按目标服务的约定替换指令和预期回复。
+
+```json
+{"scenarios":{"roundtrip":[
+  {"send":["PUT","k",{"hex":"00ff"}],"expect":"OK"},
+  {"send":["FETCH","k"],"wire_hex":"24320d0a00ff0d0a"}
+]}}
+```
+
+```sh
+python3 -B -m correctness --contract-only --profile contract.json --out runs/custom -- /opt/my-resp --port '{port}'
+```
+
+send 使用 RESP 批量字符串数组，命令名为文本，参数可为字符串、整数或十六进制字节对象。
+expect 比较逻辑值，error 比较完整错误文本，wire_hex 逐字节核对一个回复帧（上例为内容 00 ff 的两字节批量字符串）。
+三种断言每步只能选一种。仅支持 wire.py 能解码的帧和本地可隔离的前台 TCP 服务。
+不自动推导服务语义，不凭其他指令的成功推断未测行为。配置、参数及事件均会留档，勿使用真实凭据。
 
 ### 通过配置接入 Cluster、Sentinel、崩溃恢复和故障注入
 
@@ -177,9 +201,13 @@ python3 -B -m correctness --out runs/model --only model. --steps 10000 --seed 12
   -- /opt/nazo-state-server '127.0.0.1:{port}' 64
 ```
 
---only 按名称前缀选择，可重复，仍执行 COMMAND。用相同种子重放独立的字符串、集合、
+--only 按名称前缀选择，可重复，除 --contract-only 外仍执行 COMMAND。用相同种子重放独立的字符串、集合、
 列表、哈希模型，线程调度不保证重复。并发检查包含单赢家、精确计数、读写快照和
 20 组各 9 次操作的有界线性一致性搜索，只覆盖这些已观察历史。
+MSET 和 MSETEX 的并发快照每轮使用两次唯一值写入和两次读取，同时核对上轮终值、实时先后与本轮终值。
+[字符串上游用例](https://github.com/redis/redis/blob/215f2e33da9dfb2e0783cdd3a7acd29f8f6e9dd2/tests/unit/type/string.tcl#L300-L352)
+对应的 MSETEX 检查包括共享截止时间、NX/XX 条件失败后的状态、KEEPTTL 和实际过期。
+SET KEEPTTL 比较写入前后的绝对毫秒截止时间。
 
 | 重点 | 实际断言 |
 | --- | --- |
@@ -254,8 +282,9 @@ python3 -B -m correctness --engine nazo --out runs/hour --only soak. --soak-seco
 
 ### 落库、恢复和熔断
 
-* always、everysec、no 分别测试进程崩溃恢复。原生非 always 模式追加 NZSYNC，
-  Redis 系列 everysec 使用 WAITAOF，no 仅观察进程重启。对比确认记录、文件长度及摘要、
+* always、everysec、no 分别测试进程崩溃恢复。storage.basic-* 和 storage.crash-* 的普通用例均不追加同步。
+  独立的 basic-synced-* 和 crash-synced-* 要求配置并成功执行显式同步，未配置时记 UNVERIFIED。
+  普通用例检验本次已确认写入是否全部读回。everysec/no 未同步时，若仅观察到合法前缀，记 UNVERIFIED 并保留原因。拆分的多键写入、矛盾的计数及同步成功后丢失仍判 FAIL。对比确认记录、文件长度及摘要、
   删除、计数、多键写入、哈希、Stream 内容、PEL 所有者和 ACK。另测 RDB 快照、检查点及重写。
 * 原生故障测试需 cc 和允许动态加载的 Linux 二进制。disk_fault.c 仅注入测试子进程，
   仅在标记存在时匹配临时 state/state.wal 的设备号与 inode。未命中注入点会失败。

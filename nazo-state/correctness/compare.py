@@ -2,7 +2,7 @@
 
 import argparse
 import csv
-import sys
+import json
 from pathlib import Path
 
 from .gate import verify
@@ -17,12 +17,28 @@ def persistence(runs):
     ]
 
 
+def check_contracts(plans):
+    for key in ("sources", "catalog_sha256", "contract_only", "selected", "seed",
+                "messages", "steps", "soak_seconds", "timeout", "deadline"):
+        if any(key not in p or p[key] != plans[0][key] for p in plans):
+            raise ValueError("different test contracts: " + key)
+    for key, prefix in (("scenarios", "profile."), ("not_applicable", "")):
+        contracts = set()
+        for plan in plans:
+            entries = plan["profile"].get(key, {})
+            selected = {k: v for k, v in entries.items() if prefix + k in plan["selected"]}
+            contracts.add(json.dumps(selected, sort_keys=True))
+        if len(contracts) != 1:
+            raise ValueError("different test contracts: " + key)
+
+
 def compare(folders, out):
     plans = [verify(f) for f in folders]
     if len({p.get("include_internal", True) for p in plans}) > 1:
         raise ValueError("do not mix public and internal reports")
     if len({(p.get("include_lua", True), p.get("minimal", True)) for p in plans}) > 1:
         raise ValueError("incompatible scripting or module scope")
+    check_contracts(plans)
     names = [p["label"] for p in plans]
     if len(set(names)) != len(names):
         raise ValueError("use --label for distinct column names")
@@ -56,18 +72,6 @@ def compare(folders, out):
             sources,
         )
     )
-    if any(
-        (p["sources"], p["catalog_sha256"])
-        != (plans[0]["sources"], plans[0]["catalog_sha256"])
-        for p in plans
-    ):
-        print(
-            "Different suite versions. Inspect source hashes before comparing.",
-            file=sys.stderr,
-        )
-        sections.append(
-            ("Different suite versions", ["Check plan.json before comparing"], [])
-        )
     for table, key in (("cases", "case"), ("coverage", "command")):
         runs = []
         for folder in folders:
@@ -99,6 +103,7 @@ def compare(folders, out):
         out / "report.html",
         sections,
         dict(
+            contract_only=plans[0]["contract_only"],
             lua=plans[0].get("include_lua", True),
             minimal=plans[0].get("minimal", True),
             internal=plans[0].get("include_internal", True),

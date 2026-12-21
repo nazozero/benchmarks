@@ -631,7 +631,7 @@
       a.title = k + " · " + states[k][4];
       return a;
     };
-    $("#scope").textContent = native ? "嵌入式 API" :
+    $("#scope").textContent = native ? "嵌入式 API" : meta.contract_only ? "自定义 RESP 契约" :
       [meta.internal ? "包含内部指令" : "公开命令", meta.minimal ? "精简模式" : "完整功能",
        meta.lua ? "含脚本" : "排除 Lua"].join(" · ");
     $("#title").textContent = multi
@@ -703,6 +703,7 @@
           "范围",
           native
             ? "直接调用嵌入式 API，检查返回字节和最终状态。"
+            : meta.contract_only ? "只验证 plan.json 中选定的自定义请求和断言，未执行 Redis 命令发现。"
             : "参照 Redis 8.12.0 命令语义与 RESP2 / RESP3 规范。命令声明只作参考。用例和命令分别统计，未对所有选项组合做穷举测试。",
         ],
         ["运行条件", meta.only?.join("、") || "按运行计划执行"],
@@ -712,7 +713,7 @@
         ],
         [
           "覆盖范围",
-          meta.internal
+          meta.contract_only ? "由配置中的场景及命令过滤规则定义。" : meta.internal
             ? "此报告包含内部测试。"
             : "排除废弃命令，默认排除系统内部命令、私有扩展及节点间协议。公开的运维命令仍可见。",
         ],
@@ -724,7 +725,7 @@
         ...Object.entries(states).map(([k, v]) => [v[0] + " · " + k, v[4]]),
       ]);
     $("#method").addEventListener("click", () => {
-      if (native) return;
+      if (native || meta.contract_only) return;
       $("#body").append(el("h3", "规范及参考测试"));
       for (const [name, url] of [
         ["Redis · RESP 协议", "https://redis.io/docs/latest/develop/reference/protocol-spec/"],

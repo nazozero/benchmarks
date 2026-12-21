@@ -62,7 +62,44 @@ scenario(
     ("GET x", b"-1.5"),
 )
 scenario("conditional", ("SET x a", ok), ("DELEX x IFEQ b", 0), ("DELEX x IFEQ a", 1), ("EXISTS x", 0))
-scenario("msetex", ("MSETEX 2 x a y b EX 60", 1), ("MGET x y", [b"a", b"b"]))
+
+
+@case("command.msetex", "MSETEX MGET PEXPIRETIME TIME")
+def msetex(t):
+    c = t.db
+    c.check("MSETEX 2 x a y b EX 60 NX", 1)
+    c.check("MGET x y", [b"a", b"b"])
+    deadline = c("PEXPIRETIME", "x")
+    sec, usec = c("TIME")
+    eq(55000 <= deadline - int(sec) * 1000 - int(usec) // 1000 <= 60000, True)
+    c.check("PEXPIRETIME y", deadline)
+    for condition in ("NX", "XX"):
+        c.check(("MSETEX", 2, "z", "new", "x", "bad", condition, "EX", 1), 0)
+        c.check("MGET x y z", [b"a", b"b", None])
+        c.check("PEXPIRETIME x", deadline)
+    c.check("MSETEX 2 x u y v KEEPTTL", 1)
+    c.check("MGET x y", [b"u", b"v"])
+    c.check("PEXPIRETIME x", deadline)
+    c.check("PEXPIRETIME y", deadline)
+    start = time.monotonic()
+    c.check("MSETEX 2 x c y d XX PX 300", 1)
+    c.check("MGET x y", [b"c", b"d"])
+    short = c("PEXPIRETIME", "x")
+    c.check("PEXPIRETIME y", short)
+    sec, usec = c("TIME")
+    eq(0 < short - int(sec) * 1000 - int(usec) // 1000 <= 300, True)
+
+    def expired():
+        pair = c("MGET", "x", "y")
+        if pair == [None, None]:
+            eq(time.monotonic() - start >= 0.28, True)
+            return True
+        eq(pair, [b"c", b"d"])
+        return False
+
+    eventually(expired)
+
+
 scenario("lcs", ("MSET a abcd b abxd", ok), ("LCS a b", b"abd"), ("LCS a b LEN", 3))
 scenario(
     "keys",
@@ -303,8 +340,9 @@ def expiry(t):
     c.check("EXPIRE k 60 NX", 0)
     c.check("PEXPIRE k 10000 LT", 1)
     eq(0 < c("PTTL", "k") <= 10000, True)
+    deadline = c("PEXPIRETIME", "k")
     c.check("SET k b KEEPTTL", ok)
-    eq(0 < c("PTTL", "k") <= 10000, True)
+    c.check("PEXPIRETIME k", deadline)
     when = int(c("TIME")[0]) + 60
     c.check(("EXPIREAT", "k", when), 1)
     c.check("EXPIRETIME k", when)

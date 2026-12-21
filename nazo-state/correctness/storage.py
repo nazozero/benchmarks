@@ -22,11 +22,11 @@ def files(n):
     return result
 
 
-def after_crash(n, label):
+def after_crash(n, label, *, allow_empty=False):
     n.stop(crash=True)
     inventory = files(n)
     (n.lab.folder / (label + ".json")).write_text(json.dumps(inventory, indent=2))
-    if not any(size for size, _ in inventory.values()):
+    if not allow_empty and not any(size for size, _ in inventory.values()):
         raise AssertionError("no on-disk data after acknowledged writes")
     n.start()
 
@@ -49,6 +49,7 @@ def barrier(n, mode, required=False):
         return
 
     n.db.check(spec["send"], decode(spec["expect"]))
+    return spec["send"]
 
 
 def log_file(n):
@@ -73,22 +74,43 @@ def hit(path):
         raise Unverified("fault interception not observed") from exc
 
 
-def basic(mode):
-    @labcase("storage.basic-" + mode, "SET GET")
+def basic(mode, synced=False):
+    name = "storage.basic-" + ("synced-" if synced else "") + mode
+
+    @labcase(name, "SET GET")
     def verify(t):
         n = t.node("basic", mode)
         ledger = {f"key{i}": f"value{i}" for i in range(16)}
         for k, v in ledger.items():
             n.db.check(("SET", k, v), b"OK")
-        barrier(n, mode)
+        sync = barrier(n, mode, required=True) if synced else None
         (t.folder / "ack.json").write_text(json.dumps(ledger))
-        after_crash(n, "disk")
-        for k, v in ledger.items():
-            n.db.check(("GET", k), v.encode())
+        asynchronous = not synced and mode != "always"
+        after_crash(n, "disk", allow_empty=asynchronous)
+        values = [n.db("GET", k) for k in ledger]
+        expected = [v.encode() for v in ledger.values()]
+        if asynchronous and None in values:
+            kept = values.index(None)
+            eq(values, expected[:kept] + [None] * (len(values) - kept))
+            raise Unverified(f"unsynced SET prefix recovered: {kept}/{len(values)}")
+        eq(values, expected)
+        return {"explicit_sync": sync}
 
 
-def recovery(mode):
-    @labcase("storage.crash-" + mode, "SET MSET INCR DEL HSET XADD XACK XPENDING")
+def recovered_writes(values):
+    # A crash can separate MSET from INCR, but cannot split a single MSET.
+    for i in range(32):
+        value = str(i).encode()
+        for count in (i, i + 1):
+            if values == [value, value, str(count).encode() if count else None, None]:
+                return i + count + 1
+    raise AssertionError(f"not a prefix of MSET/INCR history: {values!r}")
+
+
+def recovery(mode, synced=False):
+    name = "storage.crash-" + ("synced-" if synced else "") + mode
+
+    @labcase(name, "SET MSET INCR DEL HSET XADD XACK XPENDING")
     def check(t):
         n = t.node("db", mode)
         c = n.db
@@ -106,20 +128,48 @@ def recovery(mode):
             c.check("INCR count", i + 1)
             ledger.append(i)
         (t.folder / "ack.json").write_text(json.dumps(ledger))
-        barrier(n, mode)
-        after_crash(n, "disk")
+        sync = barrier(n, mode, required=True) if synced else None
+        asynchronous = not synced and mode != "always"
+        after_crash(n, "disk", allow_empty=asynchronous)
         c = n.db
-        c.check("MGET x y count gone", [b"31", b"31", b"32", None])
+        values = c("MGET", "x", "y", "count", "gone")
+        if asynchronous and values[:3] == [None, None, None]:
+            # No counter writes survived. Verify the observable setup prefix.
+            fields = c("HMGET", "h", "b", "a")
+            entries = c("XRANGE", "s", "-", "+")
+            eq(values[3] in (None, b"yes"), True)
+            if fields == [None, None]:
+                eq(entries, [])
+                c.check("EXISTS s", 0)
+            else:
+                eq(values[3], None)
+                eq(fields, [b"2", b"1"])
+                stream = [[b"1-0", [b"f", b"1"]], [b"2-0", [b"f", b"2"]]]
+                eq(entries, stream[:len(entries)])
+                if c("EXISTS", "s"):
+                    pending = c("XPENDING", "s", "g", "-", "+", 2)
+                    ids = [row[:2] for row in pending]
+                    both = [[b"1-0", b"u"], [b"2-0", b"u"]]
+                    eq(ids in ([[], both, both[1:]] if len(entries) == 2 else [[]]), True)
+                else:
+                    eq(entries, [])
+            raise Unverified("unsynced recovery stopped during setup, no MSET/INCR observed")
+        kept = recovered_writes(values)
         c.check("HMGET h b a", [b"2", b"1"])
         eq(c("XPENDING", "s", "g")[0:3], [1, b"2-0", b"2-0"])
         eq(c("XPENDING", "s", "g", "-", "+", 2)[0][:2], [b"2-0", b"u"])
         c.check("XREADGROUP GROUP g u STREAMS s >", None)
         c.check("XRANGE s - +", [[b"1-0", [b"f", b"1"]], [b"2-0", [b"f", b"2"]]])
+        if asynchronous and kept < 64:
+            raise Unverified(f"unsynced MSET/INCR prefix recovered: {kept}/64")
+        eq(kept, 64)
+        return {"explicit_sync": sync}
 
 
 for policy in ("always", "everysec", "no"):
-    recovery(policy)
-    basic(policy)
+    for synced in (False, True):
+        recovery(policy, synced)
+        basic(policy, synced)
 
 
 @labcase("storage.checkpoint", "NZCHECKPOINT NZSYNC")

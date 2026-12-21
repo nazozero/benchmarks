@@ -25,11 +25,11 @@ def exchange(c, request, expected):
         result = read(capture)
     except ValueError as exc:
         raise AssertionError(str(exc)) from exc
-    if isinstance(result, ReplyError):
-        result.request = request[0]
-        raise result
     actual = bytes(capture.raw)
     c.log("wire-reply", actual)
+    if isinstance(result, ReplyError) and not expected.startswith((b"-", b"!")):
+        result.request = request[0]
+        raise result
     eq(actual, expected)
 
 

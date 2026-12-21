@@ -67,6 +67,7 @@ def report(options, results, rows):
         [(options.label + " / cases", head, data), ("Commands", columns, rows)],
         dict(
             label=options.label,
+            contract_only=getattr(options, "contract_only", False),
             lua=options.include_lua,
             minimal=options.minimal,
             internal=options.include_internal,

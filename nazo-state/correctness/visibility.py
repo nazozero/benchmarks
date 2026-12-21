@@ -36,6 +36,12 @@ def deprecated(command, extra=()):
 
 
 def visible(options, cmd):
+    if getattr(options, "contract_only", False):
+        # A non-Redis protocol may reuse Redis command names with different semantics.
+        names = (cmd, cmd.partition("|")[0])
+        return not any(k in options.profile.get("deprecated_commands", ()) for k in names) and (
+            options.include_internal or not any(k in options.profile.get("internal_commands", ()) for k in names)
+        )
     if not getattr(options, "include_lua", False) and cmd.upper().partition("|")[0] in SCRIPTING:
         return False
     if deprecated(cmd, options.profile.get("deprecated_commands", ())):

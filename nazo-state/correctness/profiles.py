@@ -32,7 +32,7 @@ def configure(options, cases):
     }:
         raise ValueError("unknown profile keys")
     omitted = spec.get("not_applicable", {})
-    if set(omitted) - set(cases) or any(
+    if set(omitted) - set(cases) - {"profile." + k for k in spec.get("scenarios", {})} or any(
         not isinstance(r, str) or not r.strip() for r in omitted.values()
     ):
         raise ValueError("specify exact case names and non-empty reasons")
@@ -90,6 +90,8 @@ def storage_status(cfg, op):
     if op in ("save", "bgsave"):
         return None if cfg.get("snapshot") else ("UNVERIFIED", "no snapshot path")
     mode = op.split("-")[-1] if op.startswith(("crash-", "basic-")) else "always"
+    if op.startswith(("crash-synced-", "basic-synced-")) and mode not in cfg.get("barriers", {}):
+        return "UNVERIFIED", "no explicit synchronization barrier for " + mode
     if op == "checkpoint" or op == "fault-no-eio":
         mode = "no"
     if op.startswith("fault-") or op == "torn-tail":
@@ -216,11 +218,18 @@ def add_scenario(cases, name, steps, extra=(), retired=()):
         raise ValueError("invalid profile scenario")
     targets = set()
     for step in steps:
-        if set(step) not in ({"send", "expect"}, {"send", "error"}):
+        if set(step) not in ({"send", "expect"}, {"send", "error"}, {"send", "wire_hex"}):
             raise ValueError("each step requires send and exactly one assertion")
+        if "wire_hex" in step and not bytes.fromhex(step["wire_hex"]):
+            raise ValueError("expected nonempty wire reply")
         args = step["send"]
-        if not isinstance(args, list) or not args or not all(type(x) in (int, str) for x in args):
-            raise ValueError("send requires a list of strings or integers")
+        if not isinstance(args, list) or not args:
+            raise ValueError("send requires a nonempty argument list")
+        for arg in args[1:]:
+            if isinstance(arg, dict) and set(arg) == {"hex"}:
+                bytes.fromhex(arg["hex"])
+            elif type(arg) not in (int, str):
+                raise ValueError("expected string, integer or hex argument")
         if not isinstance(args[0], str) or not args[0] or " " in args[0]:
             raise ValueError("invalid command")
         targets.add(args[0].upper())
@@ -244,11 +253,17 @@ def add_scenario(cases, name, steps, extra=(), retired=()):
 
     def execute(t):
         for step in steps:
+            request = [bytes.fromhex(a["hex"]) if isinstance(a, dict) else a for a in step["send"]]
+            if "wire_hex" in step:
+                from .oracles import exchange
+
+                exchange(t.db, request, bytes.fromhex(step["wire_hex"]))
+                continue
             if "expect" in step:
-                t.db.check(step["send"], value(step["expect"]))
+                t.db.check(request, value(step["expect"]))
                 continue
             try:
-                t.db(*step["send"])
+                t.db(*request)
             except ReplyError as e:
                 if "unknown command" in str(e).lower() or "unknown subcommand" in str(e).lower():
                     raise

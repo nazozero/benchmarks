@@ -8,7 +8,7 @@ from pathlib import Path
 from ..__main__ import digest
 from ..visibility import DEPRECATED, SYSTEM
 
-SUITES = ("unit/type/stream-cgroups", "unit/pubsub", "unit/wait")
+SUITES = ("unit/type/string", "unit/type/stream-cgroups", "unit/pubsub", "unit/wait")
 
 
 def inspect(root):
@@ -98,6 +98,8 @@ def main():
         )
     (args.out / "reference.json").write_text(json.dumps(data, indent=2))
     print(json.dumps({k: v for k, v in data.items() if k != "command_files"}, indent=2))
+    if args.run_upstream and (run.returncode or not data["reference_only"]["completed"]):
+        raise SystemExit("upstream tests did not complete successfully")
 
 
 if __name__ == "__main__":
