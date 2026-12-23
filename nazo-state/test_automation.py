@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ import distribution
 import paired
 import pilot
 import replay
+import publication
 import report
 import two_hour as timed
 from suite import digest
@@ -144,6 +146,12 @@ class Automation(unittest.TestCase):
             bench.freeze(dict(profile='two-hour',automatic=False,review='x'))
 
     def test_automatic(self):
+        self.campaign(True)
+        with self.tsa() as (_,queries),patch('distribution.identify',return_value=None):
+            self.campaign(False)
+            self.assertEqual(len(queries),2)
+
+    def campaign(self,offline):
         def fake_window(plan,engine,case,folder):
             if case is None:
                 return {k:True for k in ['PING','DBSIZE','GET','SET']}
@@ -176,7 +184,7 @@ class Automation(unittest.TestCase):
                 path=Path(tmp)/name
                 path.write_text(name)
                 e['argv'][0]=str(path)
-            with patch('auto.config',return_value=(cfg,[])),patch('sys.argv',['auto.py','--offline','--scope','kv','--run',str(root)]),patch('pilot.window',fake_window),patch('bench.window',fake_window),patch('bench.subprocess.check_output',return_value='mock'),patch('builtins.print'):
+            with patch('auto.config',return_value=(cfg,[])),patch('sys.argv',['auto.py',*(['--offline'] if offline else []),'--scope','kv','--run',str(root)]),patch('pilot.window',fake_window),patch('bench.window',fake_window),patch('bench.subprocess.check_output',return_value='mock'),patch('builtins.print'):
                 auto.main()
                 replay.verify(root,digest(root/'plan.json'),digest(root/'COMPLETE.json'))
             self.assertTrue((root/'report/index.html').is_file())
@@ -185,10 +193,19 @@ class Automation(unittest.TestCase):
             self.assertIn('SwapUsed',json.loads((root/'raw/before.json').read_bytes())['memory'])
             self.assertTrue(json.loads((root/'verification.json').read_bytes())['recomputed'])
             self.assertFalse((root/'INCOMPLETE').exists())
-            self.assertTrue((root/'public/report/pareto.csv').is_file())
-            self.assertFalse((root/'public/raw').exists())
-            self.assertFalse((root/'public/plan.json').exists())
-            self.assertTrue((root/'public/verification.sig').is_file())
+            if not offline:
+                self.assertTrue(publication.verify(root/'public')['publishable'])
+                self.assertFalse((root/'public/plan.json').exists())
+                self.assertTrue((root/'public/report/pareto.csv').is_file())
+                (root/'public/COMPLETE.tsr').unlink()
+                with self.assertRaises(ValueError):
+                    publication.verify(root/'public')
+                return
+            self.assertFalse((root/'public').exists())
+            self.assertFalse(json.loads((root/'verification.json').read_bytes())['publishable'])
+            self.assertIn('Publication blocked',(root/'evidence.html').read_text())
+            with self.assertRaisesRegex(ValueError,'timestamps'):
+                replay.public_bundle(root)
             self.assertTrue((root/'report/pareto.csv').is_file())
             self.assertTrue((root/'report/coverage.csv').is_file())
             (root/'verification.json').write_text('{"result_timestamp":true}')
@@ -196,7 +213,8 @@ class Automation(unittest.TestCase):
                 replay.verify(root,digest(root/'plan.json'),digest(root/'COMPLETE.json'))
 
 
-    def test_rfc3161(self):
+    @contextmanager
+    def tsa(self):
         # In-process HTTP substitute and disposable OpenSSL CA, no external requests.
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -223,18 +241,93 @@ certs = {ca}
 default_policy = 1.2.3.4.1
 digests = sha256
 """)
-            file=root/'plan.json'
-            file.write_bytes(b'SYNTHETIC - private local fixture')
+            queries=[]
             def fixture(path,query=None):
                 if path!='tsr':
                     return (ca if path.endswith('.pem') else cert).read_bytes()
-                self.assertNotIn(file.read_bytes(),query)
-                self.assertIn(hashlib.sha256(file.read_bytes()).digest(),query)
+                queries.append(query)
                 return cmd('ts','-reply','-config',root/'ts.cnf','-queryfile','/dev/stdin',data=query)
             pin=hashlib.sha256(cmd('x509','-in',ca,'-outform','DER')).hexdigest()
             with patch('attest.fetch',fixture),patch('attest.ROOT_PIN',pin):
-                self.assertEqual(attest.sign(file,attest.keys(root),True),'verified')
-                self.assertGreater(attest.verify_time(file),0)
-                file.write_bytes(b'altered')
-                with self.assertRaises(ValueError):
-                    attest.verify_time(file)
+                yield root,queries
+
+    def test_rfc3161(self):
+        with self.tsa() as (root,queries):
+            file=root/'plan.json'
+            file.write_bytes(b'SYNTHETIC - private local fixture')
+            self.assertEqual(attest.sign(file,attest.keys(root),True),'verified')
+            self.assertNotIn(file.read_bytes(),queries[0])
+            self.assertIn(hashlib.sha256(file.read_bytes()).digest(),queries[0])
+            self.assertGreater(attest.verify_time(file),0)
+            file.write_bytes(b'altered')
+            with self.assertRaises(ValueError):
+                attest.verify_time(file)
+
+    def test_correctness_proofs(self):
+        import sys
+        from correctness import __main__ as runner
+        from correctness.compare import compare
+        from correctness.gate import verify
+
+        def mock_case(options,name,*args):
+            row=dict(name=name,status='PASS',seconds=0.01,targets=['GET'],exercised=['GET'],
+                     error='private reason')
+            (options.out/name).mkdir()
+            (options.out/name/'result.json').write_text(json.dumps(row))
+            return row
+
+        def run(path):
+            cmd=['correctness','--profile',str(profile),'--label',path.name,
+                 '--contract-only','--out',str(path),'--',sys.executable,'private-argv','{port}']
+            with patch('sys.argv',cmd),patch.object(runner,'run_case',mock_case):
+                self.assertEqual(runner.main(),0)
+
+        with self.tsa() as (root,queries),patch('builtins.print'):
+            profile=root/'secret.json'
+            profile.write_text(json.dumps(dict(scenarios=dict(read=[dict(send=['GET','secret'],expect='value')]))))
+            a,b=root/'one',root/'two'
+            run(a)
+            run(b)
+            self.assertEqual(len(queries),4)
+            verify(a,formal=True)
+            combo=root/'comparison'
+            compare([a,b],combo)
+            self.assertTrue(publication.verify(combo/'public')['publishable'])
+            self.assertEqual(len(queries),6)
+            self.assertNotIn('private reason',(a/'public/report/index.html').read_text())
+            self.assertNotIn('private-argv',(a/'public/report/index.html').read_text())
+            self.assertFalse((a/'public/plan.json').exists())
+            self.assertFalse((combo/'public/inputs/1/plan.json').exists())
+            with patch('attest.fetch',side_effect=OSError):
+                run(root/'unavailable')
+            self.assertFalse((root/'unavailable/public').exists())
+            http = attest.fetch
+            def fail_completion(path,query=None):
+                if path=='tsr' and (root/'partial/plan.tsr').exists():
+                    raise OSError()
+                return http(path,query)
+            with patch('attest.fetch',fail_completion):
+                run(root/'partial')
+            self.assertTrue((root/'partial/plan.tsr').exists())
+            self.assertFalse((root/'partial/public').exists())
+            self.assertFalse(publication.read(root/'partial/verification.json')['publishable'])
+            with self.assertRaisesRegex(ValueError,'missing timestamp'):
+                publication.publish(root/'partial')
+            with patch('attest.verify_time',side_effect=[200,100]),self.assertRaisesRegex(ValueError,'timestamp order'):
+                publication.verify(a/'public')
+            with patch('attest.ROOT_PIN','0'*64),self.assertRaisesRegex(ValueError,'unexpected TSA root'):
+                publication.verify(a/'public')
+            compare([a,root/'unavailable'],root/'blocked')
+            self.assertFalse((root/'blocked/public').exists())
+            for file in ['inputs/1/COMPLETE.tsr','inputs/2/plan.tsr','verification.json',
+                         'report/cases.csv','evidence.html','signer.pem','tsa.pem','COMPLETE.json']:
+                target=combo/'public'/file
+                original=target.read_bytes()
+                target.write_bytes(b'changed')
+                with self.assertRaises((ValueError,OSError),msg=file):
+                    publication.verify(combo/'public')
+                target.write_bytes(original)
+            (a/'public/plan.tsr').unlink()
+            with self.assertRaises((ValueError,OSError)):
+                compare([a,b],root/'changed')
+            self.assertFalse((root/'changed/public').exists())

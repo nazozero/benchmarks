@@ -10,6 +10,7 @@ from pathlib import Path
 from acceptance.accept import rows_for
 from acceptance.verify import check_output, sha
 
+from .proof import Campaign
 from .tables import render, write_csv
 
 
@@ -53,6 +54,7 @@ def execute(binary, row, folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--offline", action="store_true")
     parser.add_argument("binary", type=Path)
     parser.add_argument("out", type=Path)
     args = parser.parse_args()
@@ -60,7 +62,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     rows = list(matrix())
     plan = dict(binary=str(binary), sha256=sha(binary), rows=rows)
-    (args.out / "plan.json").write_text(json.dumps(plan, indent=2))
+    campaign = Campaign(args.out, "embedded", plan, args.offline)
     failures = []
     items = []
     for row in rows:
@@ -79,8 +81,7 @@ def main():
     render(args.out / "report.html", [("Native API", head, items)])
     summary = dict(cases=len(rows), failures=failures, unchanged=sha(binary) == plan["sha256"])
     (args.out / "summary.json").write_text(json.dumps(summary))
-    hashes = {str(p.relative_to(args.out)): sha(p) for p in args.out.rglob("*") if p.is_file()}
-    (args.out / "SHA256.json").write_text(json.dumps(hashes, indent=2))
+    campaign.finish(summary["unchanged"])
     print(summary)
     return int(not summary["unchanged"])
 

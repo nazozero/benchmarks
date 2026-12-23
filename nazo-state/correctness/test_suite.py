@@ -116,13 +116,18 @@ class SuiteTests(unittest.TestCase):
                 {"send": send, "expect": "OK"},
                 {"send": send, "wire_hex": "24320d0a00ff0d0a"}]}}))
             out = root / "run"
-            subprocess.run([sys.executable, "-B", "-m", "correctness", "--contract-only",
+            subprocess.run([sys.executable, "-B", "-m", "correctness", "--offline", "--contract-only",
                             "--profile", profile, "--out", out, "--", sys.executable,
                             server, "{port}"], check=True, capture_output=True,
                            cwd=Path(__file__).resolve().parents[1], timeout=15)
             self.assertEqual(json.loads((out / "summary.json").read_text())["cases"], {"PASS": 1})
             self.assertIn("EVAL,unknown,PASS", (out / "coverage.csv").read_text())
             self.assertNotIn("COMMAND", (out / "coverage.csv").read_text())
+            self.assertFalse((out / "public").exists())
+            from .gate import verify
+            verify(out)
+            with self.assertRaisesRegex(ValueError, "not publishable"):
+                verify(out, formal=True)
 
     def test_timeout_without_client_list(self):
         from types import SimpleNamespace

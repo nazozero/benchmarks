@@ -3,9 +3,12 @@
 import argparse
 import csv
 import json
+import publication
 from pathlib import Path
 
 from .gate import verify
+from .proof import Campaign
+from suite import digest
 from .tables import render, write_csv
 
 
@@ -32,7 +35,7 @@ def check_contracts(plans):
             raise ValueError("different test contracts: " + key)
 
 
-def compare(folders, out):
+def compare(folders, out, offline=False):
     plans = [verify(f) for f in folders]
     if len({p.get("include_internal", True) for p in plans}) > 1:
         raise ValueError("do not mix public and internal reports")
@@ -43,6 +46,17 @@ def compare(folders, out):
     if len(set(names)) != len(names):
         raise ValueError("use --label for distinct column names")
     out.mkdir(parents=True, exist_ok=False)
+    eligible = all(p.get("kind")=="correctness" and
+                   json.loads((folder/"verification.json").read_bytes())["publishable"]
+                   for folder,p in zip(folders,plans))
+    inputs = [digest(f/"COMPLETE.json") for f in folders] if eligible else []
+    scope = dict(contract_only=plans[0]["contract_only"], lua=plans[0].get("include_lua",True),
+                 minimal=plans[0].get("minimal",True),internal=plans[0].get("include_internal",True),
+                 only=[p["label"] for p in plans if p.get("only")],
+                 external=any(p.get("sentinel_bin") for p in plans))
+    campaign = Campaign(out, "comparison",
+        dict(names=names, inputs=inputs, scope=scope, binaries=[p["binary_sha256"] for p in plans],
+             plans=[digest(f/"plan.json") for f in folders]), offline or not eligible)
     sections = []
     sources = []
     for p in plans:
@@ -102,20 +116,25 @@ def compare(folders, out):
     render(
         out / "report.html",
         sections,
-        dict(
-            contract_only=plans[0]["contract_only"],
-            lua=plans[0].get("include_lua", True),
-            minimal=plans[0].get("minimal", True),
-            internal=plans[0].get("include_internal", True),
-            only=[p["label"] for p in plans if p.get("only")],
-            external=any(p.get("sentinel_bin") for p in plans),
-        ),
+        scope,
     )
+    if eligible:
+        for folder, checksum in zip(folders, inputs):
+            verify(folder, formal=True)
+            if digest(folder/"COMPLETE.json") != checksum:
+                raise ValueError("comparison input changed")
+    campaign.finish(eligible, folders)
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--publish", action="store_true")
+    p.add_argument("--offline", action="store_true")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("folders", nargs="+", type=Path)
     args = p.parse_args()
-    compare(args.folders, args.out)
+    if args.publish and args.offline:
+        p.error("--publish requires online verification")
+    compare(args.folders, args.out, args.offline)
+    if args.publish:
+        publication.submit(args.out/"public")

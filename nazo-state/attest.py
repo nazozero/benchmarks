@@ -2,8 +2,6 @@
 from datetime import datetime, timezone
 import hashlib
 import os
-from pathlib import Path
-import re
 import subprocess
 from urllib.request import Request, urlopen
 
@@ -31,17 +29,19 @@ def verify_local(file):
             '-signature',file.with_suffix('.sig'),file)
 
 
-def verify_time(file):
+def verify_time(file, checksum=None, query=None):
     ca = file.parent/'tsa.pem'
     require(hashlib.sha256(openssl('x509','-in',ca,'-outform','DER')).hexdigest()==ROOT_PIN
-            and ca.read_bytes().count(b'BEGIN CERTIFICATE')==1, 'unexpected TSA root')
+            and ca.read_bytes().count(b'-----BEGIN ')==1, 'unexpected TSA root')
     response = file.with_suffix('.tsr')
-    openssl('ts','-verify','-data',file,'-in',response,'-CAfile',ca,
-            '-untrusted',file.parent/'tsa.crt')
+    source = ['-queryfile','/dev/stdin'] if query else ['-digest',checksum or digest(file)]
+    openssl('ts','-verify',*source,'-in',response,'-CAfile',ca,
+            '-untrusted',file.parent/'tsa.crt',data=query)
     raw = openssl('ts','-reply','-in',response,'-text').decode()
     line = next((s.strip() for s in raw.splitlines() if s.startswith('Time stamp:')), '')
-    value = re.sub(r'\.\d+ GMT$', ' GMT',line.removeprefix('Time stamp:').strip())
-    return datetime.strptime(value, '%b %d %H:%M:%S %Y GMT').replace(tzinfo=timezone.utc).timestamp()
+    value = line.removeprefix('Time stamp:').strip()
+    fmt = '%b %d %H:%M:%S' + ('.%f' if '.' in value else '') + ' %Y GMT'
+    return datetime.strptime(value, fmt).replace(tzinfo=timezone.utc).timestamp()
 
 
 def fetch(path, query=None):
@@ -64,7 +64,7 @@ def sign(file, private, online):
                 path.write_bytes(fetch('files/'+remote))
         query = openssl('ts','-query','-digest',digest(file),'-sha256','-cert')
         file.with_suffix('.tsr').write_bytes(fetch('tsr',query))
-        verify_time(file)
+        verify_time(file,query=query)
         return 'verified'
     except (OSError,ValueError,subprocess.TimeoutExpired) as exc:
         file.with_suffix('.tsr').unlink(missing_ok=True)

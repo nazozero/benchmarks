@@ -14,6 +14,8 @@ def write_csv(path, head, rows):
 
 def render(path, sections, meta=None):
     template = Path(__file__).with_name("report.html").read_text(encoding="utf8")
+    evidence = "../evidence.html" if Path(path).name=="index.html" else "evidence.html"
+    template = template.replace("@@EVIDENCE@@", evidence)
     data = json.dumps(dict(sections=sections, meta=meta or {}), ensure_ascii=True, allow_nan=False)
     # No server-provided text is interpreted as HTML, including script end tags.
     Path(path).write_text(template.replace("@@DATA@@", data.replace("<", r"\u003c")), encoding="utf8")

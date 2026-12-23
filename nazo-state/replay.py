@@ -1,6 +1,7 @@
 """Offline verification against separately obtained plan and completion digests."""
 import argparse
 import attest
+import publication
 import json
 from pathlib import Path
 import shutil
@@ -21,7 +22,11 @@ def snapshot(root, plan):
 
 
 def seal(root, checksum):
-    write(root/'COMPLETE.json', dict(plan_sha256=checksum,
+    plan = publication.read(root/'plan.json')
+    receipts = [publication.read(f) for f in (root/'raw').glob('*/receipt.json')]
+    write(root/'COMPLETE.json', dict(plan_sha256=checksum,kind='performance',
+          signer_sha256=plan.get('signer_sha256'),eligible=plan.get('timestamp_requested') is True,
+          started_ns=min(r['started_ns'] for r in receipts),ended_ns=max(r['ended_ns'] for r in receipts),
           receipts_sha256=digest(root/'raw/SHA256.json'),
           plan_time=digest(root/'plan.tsr') if (root/'plan.tsr').exists() else None, reports=inventory(root/'report')))
     print('completion sha256', digest(root/'COMPLETE.json'), flush=True)
@@ -42,21 +47,12 @@ def verify(root, checksum, completion, *, initial=False):
     require(inventory(root/'pilot') == plan['pilot_inventory'], 'pilot changed')
     require(json.loads((root/'pilot/pilot.json').read_bytes()) == plan['pilot'], 'pilot mismatch')
     attest.verify_local(root/'plan.json')
-    attest.verify_local(root/'COMPLETE.json')
-    times = []
-    if manifest['plan_time']:
-        require(digest(root/'plan.tsr') == manifest['plan_time'], 'plan timestamp changed')
-        times.append(attest.verify_time(root/'plan.json'))
-    if (root/'COMPLETE.tsr').exists():
-        times.append(attest.verify_time(root/'COMPLETE.json'))
-    if len(times)==2:
-        require(times[0]<=times[1], 'timestamp order')
-        for file in (root/'raw').glob('*/receipt.json'):
-            row = json.loads(file.read_bytes())
-            require(times[0]<=row['started_ns']/1e9<=row['ended_ns']/1e9<times[1]+1,'receipt time')
-    print('Verified timestamps:',len(times),'of 2')
-    status = dict(recomputed=True, signature='local',plan_timestamp=bool(manifest['plan_time']),
-                  result_timestamp=(root/'COMPLETE.tsr').exists(),plan_sha256=checksum,completion_sha256=completion)
+    require(manifest['kind']=='performance', 'unexpected campaign')
+    status = publication.status(root, manifest)
+    for file in (root/'raw').glob('*/receipt.json'):
+        row = publication.read(file)
+        require(manifest['started_ns']<=row['started_ns']<=row['ended_ns']<=manifest['ended_ns'],
+                'receipt time')
     if not initial:
         attest.verify_local(root/'verification.json')
         require(json.loads((root/'verification.json').read_bytes()) == status, 'verification status mismatch')
@@ -68,20 +64,10 @@ def verify(root, checksum, completion, *, initial=False):
 
 
 def public_bundle(root):
-    """Only verified report files and the proofs that bind them. No raw run directories."""
-    site = root/'public'
-    report_dir = site/'report'
-    report_dir.mkdir(parents=True,exist_ok=False)
-    manifest = json.loads((root/'COMPLETE.json').read_bytes())
-    for name,expected in manifest['reports'].items():
-        require(Path(name).name==name and Path(name).suffix in ('.html','.js','.csv'), 'unexpected public file')
-        dest=report_dir/name
-        shutil.copyfile(root/'report'/name,dest)
-        require(digest(dest)==expected, 'public copy differs')
-    for name in ('signer.pem','COMPLETE.json','COMPLETE.sig','verification.json','verification.sig',
-                 'plan.tsr','COMPLETE.tsr','tsa.pem','tsa.crt'):
-        if (root/name).is_file():
-            shutil.copyfile(root/name,site/name)
+    # Public entry point for a fresh export from existing local evidence.
+    checked = verify(root,digest(root/'plan.json'),digest(root/'COMPLETE.json'))
+    require(checked['publishable'], 'two verified timestamps required')
+    publication.publish(root)
 
 
 if __name__ == '__main__':

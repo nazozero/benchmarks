@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from ..__main__ import digest
+from ..proof import Campaign
 from ..visibility import DEPRECATED, SYSTEM
 
 SUITES = ("unit/type/string", "unit/type/stream-cgroups", "unit/pubsub", "unit/wait")
@@ -52,6 +53,7 @@ def inspect(root):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--offline",action="store_true")
     p.add_argument("source", type=Path)
     p.add_argument("--out", required=True, type=Path)
     p.add_argument(
@@ -62,7 +64,8 @@ def main():
     args = p.parse_args()
     src = args.source.resolve(strict=True)
     args.out.mkdir(parents=True, exist_ok=False)
-    data = inspect(src)
+    plan = dict(command_files={f.name:digest(f) for f in (src/"src/commands").glob("*.json")},
+                source=digest(Path(__file__)), run_upstream=args.run_upstream)
     if args.run_upstream:
         argv = [
             "./runtest",
@@ -83,6 +86,10 @@ def main():
             *[f"tests/{suite}.tcl" for suite in SUITES],
         ]
         inputs = {k: digest(src / k) for k in paths}
+        plan.update(reference_inputs=inputs,argv=argv)
+    campaign = Campaign(args.out, "reference", plan, args.offline)
+    data = inspect(src)
+    if args.run_upstream:
         with log.open("wb") as f:
             run = subprocess.run(
                 argv, cwd=src, stdout=f, stderr=subprocess.STDOUT, timeout=600, check=False
@@ -100,6 +107,8 @@ def main():
     print(json.dumps({k: v for k, v in data.items() if k != "command_files"}, indent=2))
     if args.run_upstream and (run.returncode or not data["reference_only"]["completed"]):
         raise SystemExit("upstream tests did not complete successfully")
+    unchanged = plan["command_files"] == {f.name:digest(f) for f in (src/"src/commands").glob("*.json")}
+    campaign.finish(unchanged and all(digest(src/k)==v for k,v in plan.get("reference_inputs",{}).items()))
 
 
 if __name__ == "__main__":

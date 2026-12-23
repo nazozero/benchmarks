@@ -4,6 +4,7 @@ import argparse
 import collections
 import hashlib
 import json
+import publication
 import signal
 import time
 import traceback
@@ -27,6 +28,7 @@ from .features import arguments, modules, verify_files
 from .harness import CASES, Unverified, server
 from .lab import topology
 from .profiles import ADAPTERS, applicability, configure
+from .proof import Campaign
 from .tables import report
 from .visibility import selected_case, visible
 from .wire import ReplyError, Trace
@@ -171,6 +173,8 @@ def coverage(declared, results, catalog):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--publish", action="store_true", help="submit verified results to origin/gh-pages")
+    p.add_argument("--offline", action="store_true", help="local diagnostics only, disable FreeTSA")
     p.add_argument("--seed", type=int, default=20261220)
     p.add_argument("--messages", type=int, default=256)
     p.add_argument("--soak-seconds", type=int, default=300)
@@ -195,6 +199,8 @@ def main():
 
     p.add_argument("argv", nargs=argparse.REMAINDER)
     o = p.parse_args()
+    if o.offline and o.publish:
+        p.error("--publish requires online verification")
     cases = {} if o.contract_only else CASES.copy()
     configure(o, cases)
     if o.contract_only and (o.engine != "resp" or not cases):
@@ -244,7 +250,8 @@ def main():
     )
     catalog = root / "catalog.txt"
     meta["catalog_sha256"] = digest(catalog)
-    (o.out / "plan.json").write_text(json.dumps(meta, indent=2))
+    meta["sources"]["endurance/stream.py"] = digest(root/"endurance/stream.py")
+    campaign = Campaign(o.out, "correctness", meta, o.offline)
 
     def expire(*_):
         raise TimeoutError("case deadline")
@@ -272,13 +279,11 @@ def main():
     )
     print(json.dumps(summary))
     (o.out / "summary.json").write_text(json.dumps(summary, indent=2))
-    hashes = {
-        str(f.relative_to(o.out)): digest(f)
-        for f in sorted(o.out.rglob("*"))
-        if f.is_file()
-    }
-    (o.out / "SHA256.json").write_text(json.dumps(hashes, indent=2))
-    return int(not summary["unchanged"] or not any(r["exercised"] for r in results))
+    valid = summary["unchanged"] and any(r["exercised"] for r in results)
+    campaign.finish(valid)
+    if o.publish:
+        publication.submit(o.out/"public")
+    return int(not valid)
 
 
 if __name__ == "__main__":

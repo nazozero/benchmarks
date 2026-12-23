@@ -12,6 +12,7 @@ import pilot
 import distribution
 import bench
 import replay
+import publication
 import two_hour as timed
 from report import report
 from suite import digest
@@ -68,12 +69,15 @@ def config(services=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, metavar='NEW_DIRECTORY')
+    parser.add_argument('--publish',action='store_true',help='submit verified results to origin/gh-pages')
     parser.add_argument('--offline', action='store_true', help='disable public release lookups and FreeTSA')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--services', type=Path, help='JSON mapping from service labels to presets or argv')
     selection.add_argument('--preset', nargs='+', choices=sorted(COMMANDS))
     parser.add_argument('--scope', choices=['auto','kv','full'], default='auto')
     args = parser.parse_args()
+    if args.publish and (args.offline or not args.run):
+        parser.error('--publish requires --run and online verification')
     services = None
     if args.services:
         services = json.loads(args.services.read_bytes())
@@ -140,13 +144,15 @@ def main():
                 status = attest.sign(root/'COMPLETE.json',private,not args.offline)
                 print('result timestamp',status,flush=True)
                 checked = replay.verify(root,checksum,digest(root/'COMPLETE.json'),initial=True)
-                bench.write(root/'verification.json',checked)
-                attest.sign(root/'verification.json',private,False)
-                replay.public_bundle(root)
+                publication.finish(root,private,checked)
                 print('report',root/'report/index.html',flush=True)
         except BaseException:
+            if (root/'public').is_dir():
+                (root/'public').rename(root/'withheld')
             (root/'INCOMPLETE').touch()
             raise
+    if args.publish:
+        publication.submit(root/'public')
 
 
 if __name__ == '__main__':

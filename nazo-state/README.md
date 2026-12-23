@@ -22,7 +22,7 @@ git clone --depth 1 https://github.com/nazozero/benchmarks.git && bash benchmark
 
 也可指定新的输出目录。脚本固定全部八个服务及 full 负载。缺依赖、能力不足或预测无法在预算内跑完即停止，绝不静默缩减。二进制参数须与 `auto.py` 的预设兼容。只预检可运行 `python3 -B benchmarks/nazo-state/auto.py --preset nazo redis valkey kevy kividb dragonfly keydb garnet --scope full`。预检不会启动程序，无法验证运行兼容性。
 
-打开结果目录的 `report/index.html`。复核成功后自动生成 `public/`，包含可部署的 `report/`、逐轮数值、完成清单、签名、公钥、校验状态和已有时间戳。只发布这个目录，勿发布原始运行目录。它可以核对表格摘要，但不能独立替代全部原始回执。页面使用 URL 片段实现无刷新导航，支持前进与后退。按 Tab 和核数懒加载带内容摘要的脚本，复制时保留整个 report 目录。测试方法逐项展示冻结参数，机器配置展示可见 CPU、核数与配额、内存条、数据盘、虚拟内存及前后快照。缺失信息按不可见处理；容器可见的物理拓扑可能为虚拟拓扑。不会主动采集主机名、网卡地址或磁盘序列号。系统换页计数不能归因于特定服务。原始日志可能含环境信息，应保留在本地。
+打开结果目录的 `report/index.html`。重算及双时间戳核验均通过后自动生成 `public/`，包含可部署的 `report/`、逐轮数值、完成清单、签名、公钥、校验状态和两份时间戳。只发布这个目录，勿发布原始运行目录。它可以核对表格摘要，但不能独立替代全部原始回执。页面使用 URL 片段实现无刷新导航，支持前进与后退。按 Tab 和核数懒加载带内容摘要的脚本，复制时保留整个 report 目录。测试方法逐项展示冻结参数，机器配置展示可见 CPU、核数与配额、内存条、数据盘、虚拟内存及前后快照。缺失信息按不可见处理；容器可见的物理拓扑可能为虚拟拓扑。不会主动采集主机名、网卡地址或磁盘序列号。系统换页计数不能归因于特定服务。原始日志可能含环境信息，应保留在本地。
 
 [项目首页](https://nazozero.github.io/benchmarks/) · [正确性报告](https://nazozero.github.io/benchmarks/correctness/) · [性能测试方法](https://nazozero.github.io/benchmarks/resp/) · [运行指南](https://nazozero.github.io/benchmarks/guide/)
 
@@ -84,9 +84,24 @@ python3 -B auto.py --run results-001
 
 优先使用官方发行包，缺少适用二进制时按项目推荐方式构建。工具不安装或替换程序。对预设项目及 memtier，默认查询 [GitHub Releases](https://docs.github.com/en/rest/releases/assets) 最近十次发布的公开资产摘要。匹配安装文件，或核对同目录同名 zip、tar 归档及其内的可执行文件，不上传二进制或本机摘要。自定义命令、源码构建、无摘要的发行物或网络不可用均保留未核实标记。资产匹配不等于发布者签名认证。每次执行保留程序 SHA-256，报告不把预期版本填作实测版本。
 
-自动生成本次运行专用的临时 P-256 密钥，用 OpenSSL 对计划、完成清单和最终复核状态做分离签名。私钥不写入证据包。公钥随包提供，计划绑定公钥摘要。默认通过 HTTPS 向 [FreeTSA](https://freetsa.org/index_en.php) 请求 RFC 3161 时间戳，仅提交两个 SHA-256 消息印记和协议元数据。外部服务可见出口 IP。程序固定根证书指纹并校验返回的签名和消息印记。只要时间戳获取或核验失败就标记缺失，保留本地结果。`--offline` 禁用上述来源查询和时间戳请求。第三方服务端自身的联网行为由其启动设置决定。
+自动生成本次运行专用的临时 P-256 密钥，用 OpenSSL 对计划、完成清单和最终复核状态做分离签名。私钥不写入证据包。公钥随包提供，计划绑定公钥摘要。默认通过 HTTPS 向 [FreeTSA](https://freetsa.org/index_en.php) 请求 RFC 3161 时间戳，仅提交两个 SHA-256 消息印记和协议元数据。外部服务可见出口 IP。程序固定根证书指纹并校验返回的签名和消息印记。时间戳缺失、签名无效、顺序异常、测量超出时间区间或重算不一致时，禁止正式发布。保留本地诊断，失败的运行不生成 `public/`。`--offline` 禁用上述来源查询和时间戳请求。第三方服务端自身的联网行为由其启动设置决定。
 
 本机签名提供包内一致性。独立时间戳证明对应摘要在签发时间已经存在，无法证明执行者身份、机器隔离或测试公平。第三方应从独立渠道取得计划和完成摘要，避免信任整包替换。无需填写人工复核字段。文档后续旧协议的 review 流程不适用于 auto.py。
+
+### 可信证据和正式发布
+
+`auto.py --run` 和 `python3 -m correctness` 默认自动申请计划和完成时间戳。无需填写签发时间、签名或复核人。报告内的「可信证据」链接打开 `evidence.html`，显示 UTC 签发时间、摘要和凭证。网络不可用或指定 `--offline` 时可保留本地结果。成功执行测试不代表准许发布，只接受完整的 `public/`。不要上传整个运行目录。
+
+如要在实测完成后直接提交，使用 `bash benchmarks/nazo-state/run-eight.sh --publish`。`auto.py --run`、`python3 -m correctness` 和 `python3 -m correctness.compare` 也可加 `--publish`。外部提交在测量结束后执行，默认不推送。
+
+在仓库根目录运行第一条命令可离线核验。只有要对外发布时才执行第二条，要求当前克隆的 origin 指向有写权限的 GitHub 仓库且已配置 Git 身份和凭据。工具在临时克隆内替换对应板块的公开包、复验并推送到 gh-pages，不改动当前工作区。
+
+```bash
+python3 -B nazo-state/publication.py <运行目录>/public
+python3 -B nazo-state/publication.py <运行目录>/public --publish
+```
+
+Pages 在部署前从 main 读取核验工具，再次检查 `correctness/public` 和 `resp/public` 中的凭证和发布文件；失败时不部署。旧正确性数据按固定摘要单独保留，未经当时时间戳核验，不得替代新证据。公开复核不依赖原始计划，按完成清单内的计划摘要核验。此步骤不能重算未公开的原始数据，也不能证明作者身份、测试公平或结果通过。完整原始证据另用 `replay.py` 复核。FreeTSA 根证书若更换须重新核实固定指纹。
 
 ### 两小时模式的证据与判定
 
