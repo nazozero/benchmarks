@@ -41,8 +41,9 @@ nav:not(.tracked) a[aria-current]::after,nav.tracked::after{
   from{height:var(--old-height)}
   to{height:var(--new-height)}
  }
- main[data-enter] .container{animation:page-in var(--page-motion)}
- main[data-enter="left"]{--entry-x:-12px}
+ main[data-enter] .container,.report-panel section[data-enter]{animation:page-in var(--page-motion)}
+ main[data-enter="left"],.report-panel section[data-enter="left"]{--entry-x:-12px}
+ .report-panel section[data-enter="right"]{--entry-x:12px}
  @keyframes page-in{
   from{opacity:.15;transform:translateX(var(--entry-x,12px))}
   to{opacity:1;transform:translateX(0)}
@@ -176,7 +177,16 @@ td.PASS{color:#006956;font-weight:650}
 #count{margin-left:auto}
 .definitions td,.definitions th{text-align:left}
 .definitions td:nth-child(2){white-space:normal;min-width:260px}
-.content section.links{border-top:none}
+.report-nav{gap:6px;padding:14px 0}
+.report-nav a{justify-content:center;padding:5px 14px;border-radius:8px}
+main .report-nav a:hover{text-decoration:none;background:#e3efea}
+.report-nav a[aria-current],main .report-nav a[aria-current]:hover{color:white;background:#105c50}
+.report-panel{position:relative;min-height:210px;display:flow-root}
+.report-panel+.links{margin-top:32px}
+.report-panel .empty{margin-bottom:1px}
+.content .report-panel .empty:last-child{border:1px solid var(--line);padding-block:27px}
+.report-panel .loading{padding-top:42px}
+.report-panel .loading-badge{top:15vh}
 
 @media(max-width:980px){
 .bar{flex-wrap:wrap;gap:6px;padding-top:16px}
@@ -238,8 +248,15 @@ td,th{padding:10px 8px}
 .bar nav{overflow-x:auto}
 }
 
+@media(max-width:600px){
+ .report-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+ [data-section="2"] .report-nav{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .report-nav a{padding:6px 0;font-size:13px}
+ .report-nav a[download]{margin-left:0}
+ .content .report-panel .empty:last-child{padding-block:21px}
+}
 @media(max-width:385px){
-[data-section="1"] .jump{display:grid;grid-template-columns:repeat(3,1fr)}
+
 .actions .btn{flex-grow:1}
 }
 @media(max-width:370px){

@@ -34,7 +34,8 @@ function translate(){
    if(!e.dataset.zh)e.dataset.zh=e.textContent;
    e.textContent=say(e.dataset.zh,e.dataset.en)
  });
- document.title=document.querySelector('nav [aria-current]').textContent+' · nazozero / benchmarks';
+ const title=[document.querySelector('.report-nav [aria-current]'),bar.querySelector('[aria-current]')];
+ document.title=title.filter(Boolean).map(a=>a.textContent).join(' · ')+' · nazozero / benchmarks';
  if($('q')){
    $('q').placeholder=say('搜索用例','Search cases');
    $('q').setAttribute('aria-label',$('q').placeholder);
@@ -116,7 +117,7 @@ function view(){
  if($('matrix')&&!$('q').oninput){
    if('IntersectionObserver' in window){
      observer=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)){observer.disconnect();cases()}},{rootMargin:'400px'});
-     observer.observe($('cases'))
+     observer.observe($('matrix').closest('section'))
    }else cases()
  }
 }
@@ -124,12 +125,37 @@ function scrollPage(){
  const section=$(location.hash.slice(1));
  if(section)section.scrollIntoView();else scrollTo(0,0)
 }
-function content(html){
+function content(html,selector='main'){
  const template=document.createElement('template');
  template.innerHTML=html;
- const main=template.content.querySelector('main');
+ const main=template.content.querySelector(selector);
  if(!main)throw Error('Missing content');
  return main
+}
+// Hashes select independent report documents. Only declared links can request a file.
+async function report(main,path,hash){
+ const links=[...main.querySelectorAll('.report-nav a[href^="#"]')];
+ if(!links.length)return;
+ const link=links.find(a=>a.getAttribute('href')===hash)||links[0];
+ const key=link.getAttribute('href').slice(1);
+ let section;
+ try{
+   section=await data(path+key+'.html',html=>content(html,'section[data-page="'+key+'"]'))
+ }catch{
+   section=document.createElement('section');
+   section.innerHTML='<p role="alert" data-en="Could not load this section.">未能加载此页。</p><button data-retry data-en="Retry">重新加载</button>'
+ }
+ return {links,link,section}
+}
+function showReport(main,{links,link,section},animate){
+ const panel=main.querySelector('.report-panel');
+ if(!animate)delete section.dataset.enter;
+ if(panel.firstElementChild===section)return;
+ const previous=links.findIndex(a=>a.hasAttribute('aria-current'));
+ if(previous!==-1)links[previous].removeAttribute('aria-current');
+ link.setAttribute('aria-current','page');
+ if(animate&&previous!==-1)section.dataset.enter=links.indexOf(link)>previous?'right':'left';
+ panel.replaceChildren(section)
 }
 let stopLoading;
 async function go(url,push){
@@ -140,12 +166,15 @@ async function go(url,push){
  const changed=previous!==index;
  const current=document.querySelector('main');
  stopLoading?.();
- if(changed){
+ const panel=current.querySelector('.report-panel');
+ if(changed||panel){
    current.setAttribute('aria-busy','true');
-   stopLoading=loading(current.querySelector(':scope>.container'),'正在加载页面','Loading page')
+   stopLoading=loading(changed?current.querySelector(':scope>.container'):panel,'正在加载页面','Loading page')
  }
  try{
    const main=await data(path,content);
+   if(id!==revision)return;
+   const part=await report(main,path,url.hash);
    if(id!==revision)return;
    if(push&&url.href!==location.href){
      history.replaceState({y:scrollY},'',location.href);
@@ -154,9 +183,10 @@ async function go(url,push){
    stopLoading?.();
    stopLoading=null;
    current.removeAttribute('aria-busy');
+   if(part)showReport(main,part,!changed);
    const oldHero=current.querySelector('.hero');
    const oldHeight=oldHero.getBoundingClientRect().height;
-   if(changed||url.hash)oldHero.classList.remove('resizing');
+   if(changed||(!part&&url.hash))oldHero.classList.remove('resizing');
    if(changed){
      // Start the indicator, hero and content together after the fetch.
      alignIndicator(nav[index]);
@@ -167,7 +197,7 @@ async function go(url,push){
      nav[index].setAttribute('aria-current','page');
      view();
      // Leave deep links and restored scroll positions at their final offsets.
-     if((!url.hash||url.hash==='#top')&&(push||!history.state?.y)){
+     if((part||!url.hash||url.hash==='#top')&&(push||!history.state?.y)){
        const hero=main.querySelector('.hero');
        const height=hero.firstElementChild.getBoundingClientRect().height;
        if(Math.abs(height-oldHeight)>1){
@@ -178,9 +208,14 @@ async function go(url,push){
      }
      main.tabIndex=-1;
      main.focus({preventScroll:true})
+   }else if(part){
+     view()
    }
    if(!push&&history.state?.y!=null)scrollTo(0,history.state.y);
-   else scrollPage()
+   else if(part&&!changed&&url.hash){
+     const tabs=main.querySelector('.report-nav');
+     if(tabs.getBoundingClientRect().top<0)tabs.scrollIntoView()
+   }else scrollPage()
  }catch{
    if(id===revision){
      stopLoading?.();
@@ -206,8 +241,10 @@ document.addEventListener('click',async e=>{
    english=!english;try{localStorage.setItem('bench-lang',say('zh','en'))}catch{}
    translate();realign();return
  }
+ if(e.target.closest('[data-retry]')){go(new URL(location.href),true);return}
  const a=e.target.closest('a[href]');
  if(!a||a.hasAttribute('download')||e.button||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey)return;
+ if(a.getAttribute('href')==='#top'){e.preventDefault();scrollTo(0,0);return}
  const url=new URL(a.href);
  if(url.origin!==location.origin||!pages.includes(url.pathname))return;
  e.preventDefault();go(url,true)
@@ -217,5 +254,6 @@ if(location.pathname===root.pathname&&oldSections.includes(location.hash)){
  location.replace(new URL('correctness/'+location.hash,root))
 }else{
  view();
- realign()
+ realign();
+ if(document.querySelector('.report-panel'))go(new URL(location.href),false)
 }
