@@ -1,0 +1,17 @@
+<section data-page="trust">
+<h2><span data-en="Trust evidence">可信证据</span></h2>
+<!-- verified -->
+<article class="seal pending"><span class="state muted" data-en="Historical report without timestamps">历史报告未取得可信时间戳</span>
+<p><span data-en="The eight-server archive predates timestamping. It remains available as historical data and will not be retroactively stamped.">此前的八库正确性验证未申请时间戳。保留原始统计供查阅，不事后补签。</span></p></article>
+<h3><span data-en="What gets verified">正式发布的核验流程</span></h3>
+<div class="steps">
+<article><small>01 · PLAN</small><h3><span data-en="Freeze the plan">冻结计划</span></h3><p><span data-en="Before measurement, the runner signs the plan and requests a FreeTSA token for its SHA-256 digest.">测量前，工具签署测试计划，向 FreeTSA 提交计划的 SHA-256 摘要申请时间戳。</span></p></article>
+<article><small>02 · COMPLETE</small><h3><span data-en="Seal results">封存结果</span></h3><p><span data-en="A second timestamp binds the completion manifest to the plan, evidence inventory and public report.">第二次时间戳签发给完成清单，清单绑定计划、原始证据清单摘要和公开报告。</span></p></article>
+<article><small>03 · VERIFY</small><h3><span data-en="Verify before release">发布前复核</span></h3><p><span data-en="Both tokens must verify in order. Missing evidence, altered files or invalid source runs block publication.">两次时间戳均须有效且顺序正确。凭证缺失、文件变动或对照来源未通过核验都会阻止发布。</span></p></article>
+</div>
+<h3><span data-en="Independent verification">独立复核</span></h3>
+<p><span data-en="Run the repository verifier on a complete public bundle with Python 3.11+ and OpenSSL 3. It works offline.">使用 Python 3.11+ 和 OpenSSL 3，在仓库根目录对完整公开包离线复核。</span></p>
+<div class="terminal"><code>python3 -B nazo-state/publication.py public</code><button class="copy"><span data-en="Copy">复制</span></button></div>
+<p class="note"><span data-en="A timestamp establishes that a digest existed at issuance. It does not certify the operator, fairness or test outcomes. Raw logs stay private.">时间戳证明对应摘要在签发时已经存在。它不能证明执行者身份、测试公平或用例通过。原始日志仅本地保存。</span></p>
+<div class="links"><a href="https://github.com/nazozero/benchmarks/blob/main/nazo-state/publication.py"><span data-en="Verification source">复核源码</span> ↗</a><a href="https://freetsa.org/index_en.php">FreeTSA ↗</a><a href="https://www.rfc-editor.org/rfc/rfc3161">RFC 3161 ↗</a></div>
+</section>

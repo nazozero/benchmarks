@@ -1,0 +1,40 @@
+name: Verify evidence and deploy Pages
+on:
+  push:
+    branches: [gh-pages]
+permissions:
+  contents: read
+concurrency:
+  group: verified-pages
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: website
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          path: tools
+          persist-credentials: false
+      - name: Check pinned archive, report digests, signatures and both RFC 3161 tokens
+        run: python3 -B tools/nazo-state/pages.py website _site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+  deploy:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy verified artifact
+        id: deployment
+        uses: actions/deploy-pages@v5
