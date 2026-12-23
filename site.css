@@ -34,7 +34,15 @@ nav:not(.tracked) a[aria-current]::after,nav.tracked::after{
  transform:translateX(var(--line-x,0))
 }
 @media(prefers-reduced-motion:no-preference){
- nav.sliding::after{transition:transform .28s cubic-bezier(.22,.75,.25,1),width .28s cubic-bezier(.22,.75,.25,1)}
+ :root{--page-motion:280ms cubic-bezier(.22,.75,.25,1)}
+ nav.sliding::after{transition:transform var(--page-motion),width var(--page-motion)}
+ main[aria-busy] .container{opacity:.8;transition:opacity .16s ease-out .1s}
+ main[data-enter] .container{animation:page-in var(--page-motion)}
+ main[data-enter="left"]{--entry-x:-12px}
+ @keyframes page-in{
+  from{opacity:.15;transform:translateX(var(--entry-x,12px))}
+  to{opacity:1;transform:translateX(0)}
+ }
 }
 nav a:not([aria-current]):hover,.tools a:hover,.brand:hover{color:var(--accent)}
 nav a:focus-visible{outline-offset:-3px}

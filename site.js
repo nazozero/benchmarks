@@ -110,8 +110,8 @@ async function go(url,push){
  const id=++revision;
  if(url.pathname===root.pathname&&oldSections.includes(url.hash))url=new URL('correctness/'+url.hash,root);
  const path=url.pathname.replace(/index\.html$/,''),index=pages.indexOf(path);
- const changed=Number(document.body.dataset.section)!==index;
- if(nav[index]&&nav[index]!==indicated)alignIndicator(nav[index]);
+ const previous=Number(document.body.dataset.section);
+ const changed=previous!==index;
  if(changed)document.querySelector('main').setAttribute('aria-busy','true');
  try{
    const main=await data(path,content);
@@ -122,6 +122,9 @@ async function go(url,push){
    }
    document.querySelector('main').removeAttribute('aria-busy');
    if(changed){
+     // Start both motions together once the requested content is ready.
+     alignIndicator(nav[index]);
+     main.dataset.enter=index>previous?'right':'left';
      document.querySelector('main').replaceWith(main);
      document.body.dataset.section=index;
      for(const a of nav)a.removeAttribute('aria-current');
