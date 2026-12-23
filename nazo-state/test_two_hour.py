@@ -39,6 +39,61 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             timed.resources(topo, {'a':'199 100'})
 
+    def test_numa_pairs_and_quota(self):
+        topology = {i:i for i in range(10)}
+        nodes = {i:i//5 for i in topology}
+        self.assertEqual(timed.resources(topology,{'group':'500 100'},nodes),
+                         dict(server_cpus=[0,5],client_cpus=[1,6,2]))
+        layout = timed.resources(topology,{},nodes)
+        self.assertEqual(len(layout['server_cpus']),5)
+        self.assertEqual(set(layout['client_cpus']+layout['server_cpus']),set(topology))
+
+    def test_per_connection_ratio_bounds(self):
+        from measure import response_bytes
+        for case in self.plan()['cases']:
+            if case['family']!='kv':
+                continue
+            args = case['args']
+            ratio = args[args.index('--ratio')+1]
+            a,b = map(int,ratio.split(':'))
+            cfg = dict(ratio=ratio,key_pattern=case.get('pattern','R:R'),expiry_range='120:180')
+            count = 100000
+            def check(sets):
+                gets = count-sets
+                size = case['size']+len(str(case['size']))+5
+                response_bytes({'configuration':cfg,'ALL STATS':dict(Gets=dict(Count=gets),
+                    Sets=dict(Count=sets),Totals={'Count':count,
+                    'Time-Serie':{'0':{'Bytes RX':size*gets+5*sets}}})},case)
+            check(count*a//(a+b))
+            with self.assertRaisesRegex(ValueError,'actual SET:GET'):
+                check(0 if a else count)
+            if a and b:
+                check(count*a//(a+b)+1)
+                with self.assertRaisesRegex(ValueError,'actual SET:GET'):
+                    check(count*a//(a+b)+100)
+
+    def test_wall_clock_bounds(self):
+        import audit
+        row = dict(started_ns=0,ended_ns=3100000000)
+        audit.check_elapsed(row,dict(seconds=2))
+        with self.assertRaisesRegex(ValueError,'shorter'):
+            audit.check_elapsed(row,dict(seconds=3))
+
+    def test_early_worker_and_runtime(self):
+        import evidence
+        samples = [[0,{'main':0,'worker':0}],[1000000000,{'main':1,'worker':100}],
+                   [1500000000,{'main':1}]]
+        self.assertEqual(evidence.busiest(samples,100),100)
+        self.assertEqual(evidence.busiest([[0,{'x':0}],[10**9,{'x':100}],[2*10**9,{'x':100}]],100),100)
+        samples[0][1].pop('worker')
+        self.assertIsNone(evidence.busiest(samples,100))
+        cfg = evidence.EXPECTED
+        for start,end in [({'evicted_keys':'0'},{'evicted_keys':'1'}), ({},{'aof_enabled':'1'})]:
+            self.assertEqual(evidence.equivalence(cfg,cfg,start,end),'mismatch')
+        info=dict(aof_enabled='0',maxmemory='0',maxmemory_policy='noeviction')
+        self.assertEqual(evidence.equivalence({}, {}, info, info),'unknown')
+        self.assertEqual(evidence.equivalence({'save':''},{'save':''},info,info),'matched')
+
     def test_balance(self):
         plan = self.plan()
         windows = list(bench.windows(plan))
@@ -179,7 +234,7 @@ class ProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             for phase, duration in [('warmup',1),('measure',2)]:
-                args = evidence.reduced(case['args']) if duration == 1 else case['args'].copy()
+                args = case['args'].copy()
                 args[args.index('--test-time')+1] = str(duration)
                 bench.write(folder/(phase+'.argv'),args)
                 n = 100*duration
@@ -188,12 +243,14 @@ class ProtocolTests(unittest.TestCase):
                           'Time-Serie':{'0':{'Count':n,'Bytes RX':71*n}}}
                 bench.write(folder/(phase+'.json'),{'ALL STATS':{'Totals':totals,
                     'Runtime':{'Interrupted':'false','Unanswered requests':0},
-                    'Gets':{'Count':n},'Sets':{'Count':0},'CPU':{'avg_cpu_utilization_pct':20}}})
-            bench.write(folder/'receipt.json',dict(verified=case['keys'],completed=200,cpu_ns=100,
+                    'Gets':{'Count':n},'Sets':{'Count':0},'CPU':{'avg_cpu_utilization_pct':20}},
+                    'configuration':dict(ratio='0:1',key_pattern='R:R')})
+            bench.write(folder/'receipt.json',dict(started_ns=0,ended_ns=3100000000,verified=case['keys'],completed=200,cpu_ns=100,
                 samples=[[.3,{'Pss':1}],[.6,{'Pss':2}]],wall=2,config_before=evidence.EXPECTED,
+                runtime_before={'threads':1},runtime_after={'threads':1},
                 config_after=evidence.EXPECTED,hz=100,thread_samples=[[0,{'1':0}],[1500000000,{'1':75}]]))
             result = report.extract(folder,{},case,{'sha256':'mock'})
-            self.assertEqual((result['config'],result['busiest_pct'],result['client_scale']),('matched',50,1))
+            self.assertEqual((result['config'],result['busiest_pct'],result['server_threads']),('matched',50,1))
             (folder/'warmup.argv').write_text('[]')
             with self.assertRaisesRegex(ValueError,'client parameters'):
                 report.extract(folder,{},case,{'sha256':'mock'})

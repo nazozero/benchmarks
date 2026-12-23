@@ -98,6 +98,9 @@ def freeze(cfg, draft=False):
                 Path(argv[0]).is_absolute() and '{port}' in ' '.join(argv), 'engine identity')
         configure_features(name, engine, cfg.get('minimal', False))
         engine['sha256'] = digest(argv[0])
+        if timed_run:
+            import hashlib
+            engine['launch_sha256'] = hashlib.sha256(canonical(argv[1:])).hexdigest()
     if timed_run:
         timed.check_origins(cfg)
         cfg.update(host=machine, source=source())

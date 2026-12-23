@@ -8,6 +8,7 @@ import tempfile
 import time
 
 import attest
+import audit
 import pilot
 import distribution
 import bench
@@ -132,7 +133,7 @@ def main():
                 bench.write(root/'plan.json', plan)
                 checksum = digest(root/'plan.json')
                 replay.snapshot(root, plan)
-                print('plan timestamp',attest.sign(root/'plan.json',private,not args.offline),flush=True)
+                print('plan timestamp',attest.sign(root/'plan.json',private,not args.offline,imprint=audit.imprint(plan,checksum)),flush=True)
                 print('plan sha256', checksum, flush=True)
                 bench.run(root/'plan.json', checksum, root/'raw')
             remaining = timed.LIMIT - 15 - (time.monotonic()-start)
@@ -145,11 +146,14 @@ def main():
                 print('result timestamp',status,flush=True)
                 checked = replay.verify(root,checksum,digest(root/'COMPLETE.json'),initial=True)
                 publication.finish(root,private,checked)
-                print('report',root/'report/index.html',flush=True)
-        except BaseException:
+                bench.write(root/'status.json',dict(state=checked['state'],publishable=checked['publishable']))
+                print(checked['state'],'report',root/'report/index.html',flush=True)
+        except BaseException as exc:
             if (root/'public').is_dir():
                 (root/'public').rename(root/'withheld')
-            (root/'INCOMPLETE').touch()
+            state = 'INVALID' if isinstance(exc,ValueError) else 'INCOMPLETE'
+            (root/'INCOMPLETE').write_text(state)
+            (root/'status.json').write_bytes(json.dumps(dict(state=state)).encode())
             raise
     if args.publish:
         publication.submit(root/'public')

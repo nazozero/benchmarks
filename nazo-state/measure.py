@@ -73,7 +73,10 @@ def query(port, rows):
 
     def check(actual, expected):
         nonlocal total
-        if expected is None:
+        if isinstance(expected, tuple):
+            require(actual in expected, 'corrupt or misplaced write')
+            total += int(actual == expected[1])
+        elif expected is None:
             require(isinstance(actual, bytes) and actual.isdigit() and len(actual) == 13
                     and int(actual) >= START, 'invalid counter')
             total += int(actual) - START
@@ -102,10 +105,23 @@ def query(port, rows):
     return total
 
 
-def records(case, preload):
+def writes(case):
+    return case['family'] == 'kv' and 'cores' in case and not case.get('ttl') and (
+        not case['args'][case['args'].index('--ratio')+1].startswith('0:'))
+
+
+def records(case, preload, *, initial=False):
     x = (b'z' if case['family'] == 'nx' else b'x') * case['size']
     for i in range(1, case['keys']+1):
         key = f'memtier-{i}'
+        if writes(case):
+            # Per-key sentinel. Unvisited keys may legitimately retain it under skew.
+            init = str(i).encode().ljust(case['size'], b'z')
+            if preload:
+                yield ['SET', key, init], b'OK'
+            else:
+                yield ['GET', key], init if initial else (init, x)
+            continue
         match case['family']:
             case 'counter':
                 yield (['SET', key, START], b'OK') if preload else (['GET', key], None)
@@ -137,9 +153,12 @@ def records(case, preload):
                 raise ValueError('unknown family')
 
 
-def verify(port, case, count=0):
+def verify(port, case, count=0, *, initial=False):
     query(port, [(['DBSIZE'], case['keys'])])
-    total = query(port, records(case, False))
+    total = query(port, records(case, False, initial=initial))
+    if writes(case) and not initial:
+        require(0 < total <= count, 'no confirmed writes or impossible write count')
+        return total
     if case['family'] in ('counter', 'field'):
         require(total == count, 'acknowledged count does not match stored increments')
 
@@ -213,7 +232,20 @@ def response_bytes(raw, case):
             require(abs(t['Totals']['Misses/sec'] * elapsed - misses) < .2, 'miss count mismatch')
             hits -= misses
             require(abs(t['Gets']['Hits/sec'] * elapsed - hits) < .5, 'hit count mismatch')
-        require(gets+t['Sets']['Count'] == count, 'unclassified operation')
+        sets = t['Sets']['Count']
+        require(all(type(v) is int and v >= 0 for v in (gets,sets,count))
+                and gets+sets == count, 'unclassified operation')
+        if 'cores' in case:
+            ratio = case['args'][case['args'].index('--ratio')+1]
+            a, b = map(int,ratio.split(':'))
+            clients = int(case['args'][1])*int(case['args'][3])
+            # Each connection can stop part-way through one SET:GET cycle.
+            require(abs(sets*(a+b)-count*a) <= clients*a*b
+                    and (not a or sets) and (not b or gets), 'actual SET:GET ratio differs from plan')
+            config = raw.get('configuration',{})
+            require(config.get('ratio') == ratio and
+                    config.get('key_pattern') == case['args'][case['args'].index('--key-pattern')+1],
+                    'wrong client workload')
         expected = hits*bulk + (count-hits)*5
     elif case['family'] == 'nx':
         expected = 5 * count  # RESP2 nil bulk reply on existing keys
@@ -273,10 +305,15 @@ def check_owner(server, port, cpus):
         except FileNotFoundError:
             continue
     require(any('socket:['+i+']' in owned for i in sockets), 'foreground loopback listener required')
+    check_affinity(server.pid, cpus)
+
+
+def check_affinity(pid, cpus):
+    base = Path('/proc') / str(pid)
     for task in (base/'task').iterdir():
         try:
-            require(os.sched_getaffinity(int(task.name)) <= set(cpus), 'server escaped CPU budget')
-            require(not (task/'children').read_text().strip(), 'server child outside accounting')
+            require(os.sched_getaffinity(int(task.name)) <= set(cpus), 'process escaped CPU budget')
+            require(not (task/'children').read_text().strip(), 'child outside accounting')
         except (FileNotFoundError, ProcessLookupError):
             continue
 
@@ -314,8 +351,10 @@ def window(plan, engine, case, out):
             query(port, [(['PING'], b'PONG'), (['DBSIZE'], 0)])
 
             if case is None:
-                from pilot import capabilities
-                return capabilities(port)
+                from pilot import capabilities, semantics
+                caps = capabilities(port)
+                caps.update(semantics(port))
+                return caps
             timed = plan.get('profile') == 'two-hour'
             before = evidence.settings(port) if timed else None
 
@@ -341,6 +380,8 @@ def window(plan, engine, case, out):
                             if phase == 'measure':
                                 samples.append([elapsed, memory(server.pid)])
                                 if timed and .1 <= elapsed <= duration-.15:
+                                    check_affinity(proc.pid, plan['client_cpus'])
+                                    check_affinity(server.pid, plan['server_cpus'])
                                     threads.append(evidence.snapshot(proc.pid))
                             try:
                                 # Keep the original PSS cadence but reduce end-of-window polling lag.
@@ -370,13 +411,19 @@ def window(plan, engine, case, out):
                 run('preload', case['preload'], 900)
             else:
                 query(port, records(case, True))
-            verify(port, case)
+            verify(port, case, initial=True)
             if case.get('expiring'):
                 query(port, [(['EXPIRE', f'memtier-{i}', 1], 1) for i in range(1, case['keys']+1)])
-            warm = evidence.reduced(case['args']) if timed else case['args'].copy()
+            if timed:
+                baseline = evidence.runtime(port, server.pid)
+            warm = case['args'].copy()
             warm[warm.index('--test-time')+1] = str(plan['warmup'])
             first_write = time.monotonic()
             warm_count = run('warmup', warm, plan['warmup'])['completed']
+            if writes(case):
+                # Start timed writes from a known state, even after a successful warmup.
+                query(port, records(case, True))
+                verify(port, case, initial=True)
             time.sleep(plan['settle'])
             check_owner(server, port, plan['server_cpus'])
             receipt = run('measure', case['args'], case['seconds'])
@@ -384,10 +431,13 @@ def window(plan, engine, case, out):
             if 'ttl' in case:
                 receipt['expiry'] = verify_expiry(port, case, first_write)
             else:
-                verify(port, case, warm_count + receipt['completed'])
+                changed = verify(port, case, warm_count + receipt['completed'])
+                if writes(case):
+                    receipt['changed_keys'] = changed
             require(server.poll() is None, 'server died')
             if timed:
-                receipt.update(config_before=before, config_after=evidence.settings(port))
+                receipt.update(config_before=before, config_after=evidence.settings(port),
+                               runtime_before=baseline, runtime_after=evidence.runtime(port, server.pid))
             return dict(receipt, server=argv, verified=case['keys'])
         finally:
             stop(server)

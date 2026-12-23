@@ -1,6 +1,7 @@
 """Recompute the scorecard from receipts. Never discard an inconvenient round."""
 import csv
 import dashboard
+import audit
 import evidence
 import paired
 import two_hour as timed
@@ -8,7 +9,7 @@ import json
 import math
 from statistics import median
 
-from measure import metrics, require, response_bytes
+from measure import metrics, require, response_bytes, writes
 from suite import COMPACT_SETTLE, COMPACT_WARMUP, digest, order, suite
 
 METRICS = ('ops_s', 'cpu_us', 'p99_us', 'p999_us', 'Pss', 'Pss_Anon', 'Pss_File')
@@ -50,22 +51,50 @@ def extract(folder, meta, case, engine):
         return {**meta, 'error': row['failure'].strip().splitlines()[-1]}
     require(row['verified'] == case['keys'], 'missing verification')
     raw = json.loads((folder/'measure.json').read_bytes())
-    result = metrics(raw, case)
+    warm = None
     if 'cores' in case:
         warm = json.loads((folder/'warmup.json').read_bytes())
-        warm_result = metrics(warm, case)
-        response_bytes(warm, case)
-        for phase, expected in [('measure', case['args']), ('warmup', evidence.reduced(case['args']))]:
+        for phase in ('measure','warmup'):
+            expected = case['args'].copy()
             if phase == 'warmup':
                 expected[expected.index('--test-time')+1] = '1'
             actual = json.loads((folder/(phase+'.argv')).read_bytes())
             require(actual[-len(expected):] == expected, 'client parameters changed')
-        result.update(config=evidence.config_status(row['config_before'],row['config_after']),
+    result = observation(row, meta, case, engine, raw, warm)
+    if warm is not None:
+        result['_audit'] = audit.sanitize(row,raw,warm)
+    return result
+
+
+def observation(row, meta, case, engine, raw, warm):
+    require(all(row[k] == v for k,v in meta.items()), 'order mismatch')
+    require(row['verified']==case['keys'], 'missing verification')
+    result = metrics(raw, case)
+    if 'cores' in case:
+        audit.check_elapsed(row,case)
+        warm_result = metrics(warm, case)
+        response_bytes(warm, case)
+        for phase,duration in ((warm_result,1),(result,case['seconds'])):
+            require(duration*.98 <= phase['elapsed'] <= duration*1.1+.05, 'wrong duration')
+        start,end = row['runtime_before'],row['runtime_after']
+        result.update(config=evidence.equivalence(row['config_before'],row['config_after'],start,end),
                       busiest_pct=evidence.busiest(row['thread_samples'], row['hz']),
-                      client_scale=result['ops_s']/warm_result['ops_s'] if case['threads'] > 1 else None)
+                      server_threads=start['threads'],server_threads_after=end['threads'])
+        if case['family']=='kv':
+            result.update(gets=raw['ALL STATS']['Gets']['Count'],sets=raw['ALL STATS']['Sets']['Count'])
+            if writes(case):
+                require(0 < row.get('changed_keys',0) <= min(case['keys'],result['sets']),
+                        'missing measured overwrite evidence')
+                result['changed_keys'] = row['changed_keys']
         for when in ('config_before','config_after'):
             result.update({when+'_'+k:v for k,v in row[when].items()})
     if 'ttl' in case:
+        exp = row['expiry']
+        require(0 < exp['live'] <= case['keys'] and
+                0 <= exp['min_pttl_ms'] < exp['max_pttl_ms'] <= case['ttl'][1]*1000,
+                'invalid expiry evidence')
+        if not case['expiring']:
+            require(exp['live']==case['keys'], 'missing TTL keys')
         result.update(row['expiry'], misses_s=raw['ALL STATS']['Totals']['Misses/sec'],
                       hits_s=raw['ALL STATS']['Totals']['Hits/sec'])
     response_bytes(raw, case)
@@ -86,7 +115,7 @@ def score(rows, plan, case, metric):
         return 'descriptive_only'  # hit ratios vary with server throughput
     if plan['profile'] == 'smoke':
         return 'smoke'
-    if any(r['client_pct'] >= 85 or r['wall'] > case['seconds']*1.06 or
+    if any(not 0 <= r['client_pct'] < 85 or not 0 < r['wall'] <= case['seconds']*1.06 or
            r['elapsed'] < .98*case['seconds'] for r in rows):
         return 'client_or_window'
     # Even if pipeline responses are correlated, require enough whole batches.
@@ -104,6 +133,8 @@ def score(rows, plan, case, metric):
             return 'client_scaling'
         if any(r.get('config') != 'matched' for r in rows):
             return 'config_unverified'
+        if plan.get('pilot') and not audit.origins_known(plan):
+            return 'source_unverified'
         for label, key in [('AA','control'), ('AA2','control2')]:
             if label in values:
                 pairs = zip(values[plan[key]], values[label], strict=True)
@@ -134,12 +165,27 @@ def report(root, checksum, output):
     if plan['profile'] != 'smoke':
         require(plan['review']['engines'] == plan['engines'] and
                 plan['review']['contract'] == plan['contract'], 'review mismatch')
-    groups = {case['name']: [] for case in plan['cases']}
-    results, summary, decisions, intervals = [], [], [], []
+    results, observations = [], []
     for ident, case, arm, meta in windows(plan):
         r = extract(root/ident, meta, case, plan['engines'][arm])
-        groups[meta['case']].append(r)
+        if '_audit' in r:
+            observations.append(r.pop('_audit'))
         results.append(r)
+    machine = None
+    if plan['profile']==timed.PROFILE:
+        machine = dict(plan['hardware'],**{k:json.loads((root/(k+'.json')).read_bytes()) for k in ('before','after')})
+    render(plan,results,observations,machine,checksum,output,verbose=True)
+
+
+def render(plan,results,observations,machine,checksum,output,*,verbose=False):
+    groups = {case['name']: [] for case in plan['cases']}
+    summary, decisions, intervals = [], [], []
+    for r in results:
+        if plan.get('selection'):
+            engine = {'AA':plan['control'],'AA2':plan.get('control2')}.get(r['arm'],r['arm'])
+            scaling = plan['pilot']['scaling'].get(engine,{})
+            r['client_scale'] = max((s['scale'] for s in scaling.values()),default=1)
+        groups[r['case']].append(r)
     for case in plan['cases']:
         name = case['name']
         rows = groups[name]
@@ -164,8 +210,9 @@ def report(root, checksum, output):
     table(output/'summary.csv', summary)
     table(output/'decisions.csv', decisions)
     if plan['profile'] == timed.PROFILE:
-        machine = dict(plan['hardware'],**{k:json.loads((root/(k+'.json')).read_bytes()) for k in ('before','after')})
-        derived,points,coverage,groups,aggregate = dashboard.build(plan,summary,decisions,intervals,results,output,checksum,machine=machine)
+        quality = audit.quality(plan,results,decisions)
+        audit.export(output,plan,checksum,observations,machine,quality)
+        derived,points,coverage,groups,aggregate = dashboard.build(plan,summary,decisions,intervals,results,output,checksum,machine=machine,quality=quality)
         table(output/'composite-cases.csv',[dict(cores=g['cores'],axis=g['axis'],mode=g['mode'],
               case=c,reason=g['excluded'].get(c,'included')) for g in groups
               for c in [*g['included'],*g['excluded']]])
@@ -179,7 +226,8 @@ def report(root, checksum, output):
               for name,e in plan['engines'].items()])
     if intervals:
         table(output/'intervals.csv', intervals)
-    for metric in METRICS:
-        print(metric, 'planned', len(groups),
-              {v: sum(d[metric] == v for d in decisions) for v in sorted({d[metric] for d in decisions})})
+    if verbose:
+        for metric in METRICS:
+            print(metric, 'planned', len(plan['cases']),
+                  {v: sum(d[metric] == v for d in decisions) for v in sorted({d[metric] for d in decisions})})
     require(not any(row['error'] for row in results), 'incomplete campaign: no publication')

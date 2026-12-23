@@ -5,7 +5,7 @@ let title=c.name.split('-')[2],how='',check=t('核对所有预填键的返回值
 if(ratio){
 const [w,r]=ratio.split(':').map(Number);
 how='GET '+100*r/(r+w)+'% · SET '+100*w/(r+w)+'% · '+(c.pattern==='Z:Z'?t('Zipf 热点分布，指数 1.1','Zipf distribution, exponent 1.1'):t('均匀随机选键','Uniform random keys'));
-if(w)how+=t('。写入相同长度和内容的值。',' · Overwrites use the same payload.');
+if(w&&!c.ttl)check=t('预热后恢复逐键初始值，正式窗口结束后逐键核对并确认写入生效。未访问的键可保留原值。','Reset per-key sentinels after warm-up. Verify every key and require measured overwrites. Untouched keys may retain their sentinel.');
 if(c.ttl){how+=' TTL '+c.ttl.join('–')+' s';check=t('核验剩余生存时间范围、变化和键值。短窗口不测过期风暴。','Check remaining TTL range, variation and values. This is not an expiry storm.')}
 }else{
 const cmd=arg('--command');title=cmd.split(' ')[0];
@@ -14,7 +14,7 @@ if(c.family==='counter')check=t('核对预热与正式窗口确认的全部增�
 }
 return '<article class="box"><div class="row"><h2>'+esc(title)+'</h2><span class="pill">'+c.cores+t(' 核',' CPU')+'</span></div><p>'+esc(how)+'</p><h3>'+fmt(c.keys)+t(' 个键',' keys')+' · '+(c.family==='zset'?'':c.size+' B · ')+clients+t(' 连接',' connections')+' · '+c.threads+t(' 线程',' threads')+' · Pipeline '+c.pipeline+'</h3><p>'+check+'</p><details><summary>'+t('完整负载参数','Workload arguments')+'</summary><code>'+esc(JSON.stringify(c.args))+'</code></details><button class="jump" data-case="'+esc(c.name)+'">'+t('查看单项结果','View workload')+' ↗</button></article>'
 });
-return box(t('测试方法','Workload guide'),t('直接读取冻结计划，按场景逐项列出。','Derived from the frozen plan for each case.'),'<p>'+t('同档位使用相同的连接数和流水线。每窗口启动空实例，预填并验证数据，预热 1 秒，等待 0.1 秒，再开始计时。每个场景的服务顺序采用 Williams 平衡设计。','Identical client settings per case. Start empty, preload, verify, warm for 1 s and settle for 0.1 s. Williams scheduling balances service order.')+'</p><p>'+t('多线程预热以一半发压线程保持相同连接数。mix 的 1:1 是 SET:GET，按请求数计。P99、P99.9 来自闭环客户端。','Warm-up halves generator threads where possible while holding connections fixed. Mix uses a 1:1 SET:GET request ratio. P99 and P99.9 are closed-loop client measurements.')+'</p><h3>'+d.rounds+t(' 轮 · 每窗口 ',' rounds · ')+d.specs[0].seconds+' s</h3>')+'<div class="grid">'+cards.join('')+'</div>'
+return box(t('测试方法','Workload guide'),t('直接读取冻结计划，按场景逐项列出。','Derived from the frozen plan for each case.'),'<p>'+t('同档位使用相同的连接数和流水线。每窗口启动空实例，预填并验证数据，预热 1 秒，等待 0.1 秒，再开始计时。每个场景的服务顺序采用 Williams 平衡设计。','Identical client settings per case. Start empty, preload, verify, warm for 1 s and settle for 0.1 s. Williams scheduling balances service order.')+'</p><p>'+t('预热和正式测量使用相同线程数。校准阶段独立比较同连接数、等时长的不同线程数。mix 的 1:1 是 SET:GET，按请求数计。P99、P99.9 来自闭环客户端。','Warm-up uses the measured thread count. Calibration compares equal-duration runs at fixed connections. Mix uses a 1:1 SET:GET request ratio. P99 and P99.9 are closed-loop client measurements.')+'</p><h3>'+d.rounds+t(' 轮 · 每窗口 ',' rounds · ')+d.specs[0].seconds+' s</h3>')+'<div class="grid">'+cards.join('')+'</div>'
 }
 function machineView(){
 const h=d.machine,na=t('不可见','Unavailable'),v=x=>x==null||x===''?na:esc(x),gb=x=>typeof x==='number'?fmt(x/1073741824,3)+' GiB':v(x);

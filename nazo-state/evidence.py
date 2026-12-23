@@ -31,6 +31,53 @@ def config_status(before, after):
     return 'matched' if before == after == EXPECTED else 'unknown'
 
 
+def runtime(port, pid):
+    # A separate allowlist avoids exporting INFO fields such as paths and IDs.
+    result = {}
+    try:
+        with socket.create_connection(('127.0.0.1',port),timeout=.5) as sock, sock.makefile('rb') as f:
+            sock.sendall(pack(['INFO']))
+            raw = read(f)
+            if isinstance(raw, bytes):
+                for line in raw.decode('ascii',errors='ignore').splitlines():
+                    k, _, v = line.partition(':')
+                    if k in ('aof_enabled','rdb_bgsave_in_progress','rdb_saves','evicted_keys',
+                             'maxmemory','maxmemory_policy','io_threads_active'):
+                        result[k] = v.strip().lower()
+    except (OSError, EOFError, ValueError):
+        pass
+    process = Path('/proc')/str(pid)
+    result['threads'] = len(list((process/'task').iterdir()))
+    try:
+        result['write_bytes'] = int(dict(row.split(': ') for row in
+            (process/'io').read_text().splitlines())['write_bytes'])
+    except (OSError, KeyError, ValueError):
+        pass
+    return result
+
+
+def equivalence(before, after, start, end):
+    config = config_status(before, after)
+    for state in (start, end):
+        for k, v in [('aof_enabled','0'), ('rdb_bgsave_in_progress','0'),
+                     ('maxmemory','0'), ('maxmemory_policy','noeviction')]:
+            if k in state and state[k] != v:
+                return 'mismatch'
+    for key in ('rdb_saves','evicted_keys'):
+        if start.get(key) != end.get(key):
+            return 'mismatch'
+    if config == 'mismatch':
+        return config
+    # INFO can supply three missing fields. It cannot prove the snapshot
+    # schedule is disabled. A silent disk alone is not proof of equivalence.
+    for config_row, runtime_row in ((before,start),(after,end)):
+        for k, alias in [('appendonly','aof_enabled'),('maxmemory','maxmemory'),
+                         ('maxmemory-policy','maxmemory_policy'),('save',None)]:
+            if config_row.get(k) is None and alias not in runtime_row:
+                return 'unknown'
+    return 'matched'
+
+
 def snapshot(pid):
     ticks = {}
     try:
@@ -48,12 +95,33 @@ def snapshot(pid):
 def busiest(samples, hz):
     if hz <= 0 or len(samples) < 2:
         return None
-    start, first = samples[0]
-    end, last = samples[-1]
-    if end-start < 1_000_000_000:
+    if samples[-1][0]-samples[0][0] < 1_000_000_000:
         return None
-    return max((100e9*(last[k]-first[k])/hz/(end-start) for k in first.keys() & last.keys()),
-               default=None)
+    # Use sliding one-second spans to avoid hiding saturation under an idle
+    # tail. Also include the observed lifetime of workers that exit sooner.
+    lifetimes = {}
+    previous = -1
+    for stamp, ticks in samples:
+        if stamp <= previous or not ticks:
+            return None
+        previous = stamp
+        for tid, tick in ticks.items():
+            series = lifetimes.setdefault(tid, [])
+            if series and tick < series[-1][1]:
+                return None
+            series.append((stamp,tick))
+    peak = 0
+    for series in lifetimes.values():
+        if len(series)<2:
+            return None
+        left = 0
+        for end,last in series[1:]:
+            while end-series[left+1][0] >= 1_000_000_000:
+                left += 1
+            start,first = series[left]
+            if end-start >= 1_000_000_000 or end==series[-1][0]:
+                peak = max(peak,100e9*(last-first)/hz/(end-start))
+    return peak
 
 
 def reduced(args):

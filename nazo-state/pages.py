@@ -36,7 +36,8 @@ def attach(folder):
     block = ('<article class="seal"><span class="state" data-en="Verified timestamps">双时间戳已核验</span>'
              '<h3 data-en="Latest verified run">最近一次通过核验的运行</h3>')
     for name,key,label in [('plan','plan','计划 / Plan'),('result','completion','完成 / Completion')]:
-        block += '<p>'+label+' · '+checked[name+'_utc']+'</p><code>'+checked[key+'_sha256']+'</code>'
+        stamp = checked.get('protocol_sha256',checked['plan_sha256']) if key=='plan' else checked['completion_sha256']
+        block += '<p>'+label+' · '+checked[name+'_utc']+'</p><code>'+stamp+'</code>'
     actions = ('<div class="actions"><a class="btn" href="public/report/index.html">'
                '<span data-en="Open verified report">查看正式报告</span> →</a>'
                '<a href="public/evidence.html"><span data-en="Signatures and tokens">签名和时间戳凭证</span> ↗</a></div>')

@@ -15,6 +15,7 @@ PROFILE = 'two-hour'
 LIMIT = 7200
 RESERVE = 120
 MIN_ROUNDS = 10
+MIN_COVERAGE = 80
 
 
 def quotas():
@@ -28,17 +29,29 @@ def quotas():
     return limits
 
 
-def resources(topology, limits):
+def resources(topology, limits, nodes=None):
     cores = {}
     for cpu in sorted(topology):
         cores.setdefault(topology[cpu], cpu)
     available = list(cores.values())
+    # Pair nearby cores before distributing pairs across NUMA nodes. Truncate
+    # only after interleaving, so a quota cannot silently select a single socket.
+    if nodes and len(set(nodes.values()))>1:
+        by_node = {}
+        for cpu in available:
+            by_node.setdefault(nodes[cpu], []).append(cpu)
+        pairs = [group[i:i+2] for i in range(0,max(map(len,by_node.values()))-1,2)
+                 for group in by_node.values() if i+1<len(group)]
+        available = [cpu for pair in pairs for cpu in pair] + [
+            group[-1] for group in by_node.values() if len(group)%2]
     for limit in limits.values():
         quota, period = limit.split()
         if quota != 'max':
             available = available[:int(quota)//int(period)]
     half = len(available)//2
     require(half >= 1, 'need separate physical cores for client and server')
+    if nodes and len(set(nodes.values()))>1:
+        return dict(server_cpus=available[:2*half:2],client_cpus=available[1::2]+available[2*half:])
     return dict(server_cpus=available[:half], client_cpus=available[half:])
 
 
@@ -48,7 +61,9 @@ def discover():
     limits = quotas()
     require(limits or next(cpu_groups()) == Path('/sys/fs/cgroup')
             and Path('/sys/fs/cgroup/cgroup.controllers').exists(), 'unknown CPU quota')
-    return resources(topology, limits)
+    nodes = {i:next((p.name for p in Path(f'/sys/devices/system/cpu/cpu{i}').glob('node[0-9]*')), '')
+             for i in topology}
+    return resources(topology, limits, nodes)
 
 
 def tiers(maximum):
@@ -162,7 +177,7 @@ def protocol(plan):
                 row['name'] = row['name'].replace('-c64-',f"-c{selected['clients']}-")
     estimate = budget(cases, n, rounds)
     schedule = {c['name']: order(labels, rounds, [plan['seed'], c['name']]) for c in cases}
-    return dict(**controls, **calibration, rounds=rounds, scope=scope, cases=cases, warmup=1, settle=.1,
+    return dict(**controls, **calibration, min_coverage=MIN_COVERAGE, rounds=rounds, scope=scope, cases=cases, warmup=1, settle=.1,
                 schedule=schedule, budget=estimate)
 
 
@@ -181,8 +196,12 @@ def check_origins(plan):
             continue
         require(isinstance(origin, dict), f'{name}: missing distribution source')
         repo = distribution.PROJECTS.get(engine.get('project'))
-        require(repo and origin.get('kind')=='official_binary'
-                and origin.get('url','').lower().startswith(f'https://github.com/{repo}/releases/download/'.lower())
+        url = origin.get('url','')
+        release = origin.get('kind')=='official_binary' and url.lower().startswith(
+            f'https://github.com/{repo}/releases/download/'.lower())
+        attested = (origin.get('kind')=='github_attestation' and url==f'https://github.com/{repo}'
+                    and origin.get('artifact')=='sha256:'+engine['sha256']+'.jsonl')
+        require(repo and (release or attested)
                 and re.fullmatch('sha256:[a-f0-9]{64}',origin.get('asset_digest','')),
                 f'{name}: unexpected release source')
         require(origin.get('sha256') == engine['sha256'], f'{name}: executable digest mismatch')
@@ -194,6 +213,8 @@ def validate(plan):
     require(plan.get('automatic') is True and plan['review'].get('status') == 'automated only',
             'two-hour requires automated evidence')
     check_origins(plan)
+    if plan.get('pilot'):
+        pilot.validate_contracts(plan)
     require(all(plan[k] == v for k,v in protocol(plan).items())
             and plan['review']['protocol_sha256'] == binding(plan), 'two-hour protocol mismatch')
 

@@ -1,6 +1,7 @@
 """Offline verification against separately obtained plan and completion digests."""
 import argparse
 import attest
+import audit
 import publication
 import json
 from pathlib import Path
@@ -25,7 +26,9 @@ def seal(root, checksum):
     plan = publication.read(root/'plan.json')
     receipts = [publication.read(f) for f in (root/'raw').glob('*/receipt.json')]
     write(root/'COMPLETE.json', dict(plan_sha256=checksum,kind='performance',
-          signer_sha256=plan.get('signer_sha256'),eligible=plan.get('timestamp_requested') is True,
+          signer_sha256=plan.get('signer_sha256'),protocol_sha256=audit.imprint(plan,checksum),
+          eligible=plan.get('timestamp_requested') is True and
+                   publication.read(root/'report/quality.json')['state']=='QUALIFIED',
           started_ns=min(r['started_ns'] for r in receipts),ended_ns=max(r['ended_ns'] for r in receipts),
           receipts_sha256=digest(root/'raw/SHA256.json'),
           plan_time=digest(root/'plan.tsr') if (root/'plan.tsr').exists() else None, reports=inventory(root/'report')))
@@ -48,18 +51,21 @@ def verify(root, checksum, completion, *, initial=False):
     require(json.loads((root/'pilot/pilot.json').read_bytes()) == plan['pilot'], 'pilot mismatch')
     attest.verify_local(root/'plan.json')
     require(manifest['kind']=='performance', 'unexpected campaign')
-    status = publication.status(root, manifest)
+    require(manifest['protocol_sha256']==audit.imprint(plan,checksum),'protocol digest mismatch')
+    require(manifest['eligible']==(plan['timestamp_requested'] and
+            publication.read(root/'report/quality.json')['state']=='QUALIFIED'),'eligibility mismatch')
     for file in (root/'raw').glob('*/receipt.json'):
         row = publication.read(file)
         require(manifest['started_ns']<=row['started_ns']<=row['ended_ns']<=manifest['ended_ns'],
                 'receipt time')
-    if not initial:
-        attest.verify_local(root/'verification.json')
-        require(json.loads((root/'verification.json').read_bytes()) == status, 'verification status mismatch')
     with tempfile.TemporaryDirectory() as tmp:
         regenerated = Path(tmp)/'report'
         report(root/'raw', checksum, regenerated)
         require(inventory(regenerated) == manifest['reports'], 'recomputed tables differ')
+    status = publication.status(root, manifest, recomputed=True)
+    if not initial:
+        attest.verify_local(root/'verification.json')
+        require(json.loads((root/'verification.json').read_bytes()) == status, 'verification status mismatch')
     return status
 
 

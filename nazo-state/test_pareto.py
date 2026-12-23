@@ -55,9 +55,9 @@ class Frontier(unittest.TestCase):
 
 
 class Composite(unittest.TestCase):
-    def fixture(self, multiplier=1, blocked=False):
+    def fixture(self, multiplier=1, blocked=False, minimum=0):
         from pareto import composite
-        plan=dict(engines={'a':{},'b':{}},rounds=10,
+        plan=dict(engines={'a':{},'b':{}},rounds=10,min_coverage=minimum,
                   cases=[dict(name=c,cores=1 if c=='solo' else 4) for c in ['x','y','bad','solo']])
         rows=[]
         flags=[]
@@ -90,6 +90,11 @@ class Composite(unittest.TestCase):
             if g['cores']==4:
                 self.assertEqual(g['excluded'],{'bad':'noisy'})
                 self.assertEqual(g['included'],['x','y'])
+
+    def test_partial_coverage(self):
+        groups,rows=self.fixture(minimum=80)
+        self.assertFalse(rows)
+        self.assertEqual({g['minimum'] for g in groups if g['cores']==4},{3})
 
     def test_no_fabricated_composite(self):
         groups,rows=self.fixture(blocked=True)

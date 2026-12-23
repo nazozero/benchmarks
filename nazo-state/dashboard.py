@@ -6,7 +6,7 @@ import hashlib
 from suite import ROOT, canonical
 
 
-def build(plan, summary, decisions, intervals, results, output, checksum, demo=False, machine=None):
+def build(plan, summary, decisions, intervals, results, output, checksum, demo=False, machine=None, quality=None):
     names = sorted(plan['engines'])
     by_case = {c['name']:c for c in plan['cases']}
     base = {(r['case'].split('-',1)[1],r['arm']):r['ops_s'] for r in summary
@@ -54,7 +54,7 @@ def build(plan, summary, decisions, intervals, results, output, checksum, demo=F
         chunk('overview'+str(tier),dict(composite=subset(aggregate),groups=subset(groups),
               frontier=subset(points),coverage=subset(coverage),
               costs=[dict(case=r['case'],arm=r['arm'],Pss=r['Pss']) for r in subset(data)]))
-    payload = dict(chunks=chunks,names=names,checksum=checksum,proof=bool(plan.get("signer_sha256")),demo=demo,scope=plan['scope'],
+    payload = dict(quality=quality,chunks=chunks,names=names,checksum=checksum,proof=bool(plan.get("signer_sha256")),demo=demo,scope=plan['scope'],
                    reason=plan['scope_reason'],requested=plan.get('requested_scope',plan['scope']),
                    selection=plan.get('selection',{}),tiers=sorted({r['cores'] for r in data}),
                    cases=list(by_case),rounds=plan['rounds'],windows=len(results))

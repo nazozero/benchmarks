@@ -25,7 +25,7 @@ def utc(stamp):
     return datetime.fromtimestamp(stamp, timezone.utc).isoformat().replace('+00:00', 'Z')
 
 
-def status(root, manifest):
+def status(root, manifest, *, recomputed=False, public=False):
     """Check the actual tokens, never infer verification from a status flag."""
     plan = manifest['plan_sha256']
     require(manifest['kind'] in KINDS and digest(root/'signer.pem') == manifest['signer_sha256'],
@@ -34,7 +34,8 @@ def status(root, manifest):
     start = end = None
     if manifest['plan_time']:
         require(digest(root/'plan.tsr') == manifest['plan_time'], 'plan timestamp changed')
-        start = attest.verify_time(root/'plan.json', plan)
+        imprint = manifest['protocol_sha256'] if manifest['kind']=='performance' else plan
+        start = attest.verify_time(root/'plan.json', imprint)
     if (root/'COMPLETE.tsr').exists():
         end = attest.verify_time(root/'COMPLETE.json')
     paired = start is not None and end is not None
@@ -43,14 +44,22 @@ def status(root, manifest):
         # RFC 3161 responses can have one-second precision.
         require(int(start)*10**9 <= manifest['started_ns'] <= manifest['ended_ns'] <
                 (int(end)+1)*10**9, 'run outside timestamp interval')
+    performance = manifest['kind']=='performance'
+    if performance and public:
+        import audit
+        require(paired and manifest['eligible'] is True, 'verified timestamps and comparison quality required')
+        audit.verify(root/'report',manifest)
+        recomputed = True
+    allowed = paired and manifest['eligible'] is True and (not performance or recomputed)
     return dict(proof_sha256={name:digest(root/name) for name in ('plan.tsr','COMPLETE.tsr','tsa.pem','tsa.crt')
                               if (root/name).is_file()},
                 signature='local', plan_timestamp=start is not None, result_timestamp=end is not None,
                 plan_utc=utc(start) if start is not None else None,
                 result_utc=utc(end) if end is not None else None,
                 plan_sha256=plan, completion_sha256=digest(root/'COMPLETE.json'),
-                recomputed=manifest['kind']=='performance',
-                publishable=paired and manifest['eligible'] is True)
+                recomputed=recomputed, publishable=allowed,
+                **(dict(state='VERIFIED' if allowed else 'DESCRIPTIVE_ONLY',
+                        protocol_sha256=manifest['protocol_sha256']) if performance else {}))
 
 
 def evidence(manifest, checked):
@@ -66,6 +75,10 @@ def evidence(manifest, checked):
     body += item('本地签名公钥 / Signing key · SHA-256', manifest['signer_sha256'])
     links = ['<a href="'+name+'">'+name+'</a>' for name in PROOFS
              if name in PROOFS[:5] or name in checked['proof_sha256']]
+    if 'protocol_sha256' in checked:
+        body += item('事前协议时间戳摘要 / Timestamped protocol SHA-256',checked['protocol_sha256'])
+        links += ['<a href="report/'+name+'.json">'+name+'.json</a>'
+                  for name in ('protocol','observations','quality')]
     if ok:
         links += ['<a href="report/index.html">查看报告 / Report</a>']
         links += [f'<a href="inputs/{i}/evidence.html">来源 / Source {i}</a>'
@@ -92,7 +105,7 @@ def verify(site):
             not any(p.is_symlink() for p in site.rglob('*')), 'unexpected symlink')
     manifest = read(site/'COMPLETE.json')
     require(not (site/'INCOMPLETE').exists(), 'incomplete campaign')
-    checked = status(site, manifest)
+    checked = status(site,manifest,public=True)
     require(checked['publishable'], 'two verified timestamps and eligible inputs required')
     attest.verify_local(site/'verification.json')
     require(checked == read(site/'verification.json'), 'verification record mismatch')

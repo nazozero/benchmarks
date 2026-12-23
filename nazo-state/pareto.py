@@ -116,9 +116,10 @@ def composite(plan, results, points):
                     if why:
                         excluded[c] = why
                 valid = [c for c in cases if c not in excluded]
-                group = dict(cores=cores,axis=axis,mode=mode,included=valid,excluded=excluded)
+                minimum = max(2,(len(cases)*plan.get('min_coverage',0)+99)//100)
+                group = dict(cores=cores,axis=axis,mode=mode,included=valid,excluded=excluded,minimum=minimum)
                 groups.append(group)
-                if len(valid)<2:
+                if len(valid)<minimum:
                     continue
 
                 def normalized(k=None):

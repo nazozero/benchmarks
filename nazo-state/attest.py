@@ -52,7 +52,7 @@ def fetch(path, query=None):
         return response.read(131072)
 
 
-def sign(file, private, online):
+def sign(file, private, online, *, imprint=None):
     file.with_suffix('.sig').write_bytes(openssl('dgst','-sha256','-sign','/dev/stdin',file,data=private))
     verify_local(file)
     if not online:
@@ -62,7 +62,7 @@ def sign(file, private, online):
             path = file.parent/name
             if not path.exists():
                 path.write_bytes(fetch('files/'+remote))
-        query = openssl('ts','-query','-digest',digest(file),'-sha256','-cert')
+        query = openssl('ts','-query','-digest',imprint or digest(file),'-sha256','-cert')
         file.with_suffix('.tsr').write_bytes(fetch('tsr',query))
         verify_time(file,query=query)
         return 'verified'
