@@ -1,5 +1,9 @@
 """Recompute the scorecard from receipts. Never discard an inconvenient round."""
 import csv
+import dashboard
+import evidence
+import paired
+import two_hour as timed
 import json
 import math
 from statistics import median
@@ -47,6 +51,20 @@ def extract(folder, meta, case, engine):
     require(row['verified'] == case['keys'], 'missing verification')
     raw = json.loads((folder/'measure.json').read_bytes())
     result = metrics(raw, case)
+    if 'cores' in case:
+        warm = json.loads((folder/'warmup.json').read_bytes())
+        warm_result = metrics(warm, case)
+        response_bytes(warm, case)
+        for phase, expected in [('measure', case['args']), ('warmup', evidence.reduced(case['args']))]:
+            if phase == 'warmup':
+                expected[expected.index('--test-time')+1] = '1'
+            actual = json.loads((folder/(phase+'.argv')).read_bytes())
+            require(actual[-len(expected):] == expected, 'client parameters changed')
+        result.update(config=evidence.config_status(row['config_before'],row['config_after']),
+                      busiest_pct=evidence.busiest(row['thread_samples'], row['hz']),
+                      client_scale=result['ops_s']/warm_result['ops_s'] if case['threads'] > 1 else None)
+        for when in ('config_before','config_after'):
+            result.update({when+'_'+k:v for k,v in row[when].items()})
     if 'ttl' in case:
         result.update(row['expiry'], misses_s=raw['ALL STATS']['Totals']['Misses/sec'],
                       hits_s=raw['ALL STATS']['Totals']['Hits/sec'])
@@ -76,7 +94,27 @@ def score(rows, plan, case, metric):
     if any(r['count'] < minimum*case['pipeline'] or r[metric] <= 0 for r in rows):
         return 'insufficient'
     values = {name: [r[metric] for r in rows if r['arm'] == name]
-              for name in [*plan['engines'], 'AA']}
+              for name in timed.arms(plan)}
+    if plan['profile'] == timed.PROFILE:
+        if any(r.get('busiest_pct') is None or not 0 <= r['busiest_pct'] < 85 for r in rows):
+            return 'client_or_window'
+        if case['threads'] > 1 and any(
+                median(r['client_scale'] for r in rows if r['arm'] == arm) > 1.10
+                for arm in timed.arms(plan)):
+            return 'client_scaling'
+        if any(r.get('config') != 'matched' for r in rows):
+            return 'config_unverified'
+        for label, key in [('AA','control'), ('AA2','control2')]:
+            if label in values:
+                pairs = zip(values[plan[key]], values[label], strict=True)
+                if median(abs(math.log(a/b)) for a,b in pairs) > math.log(1.05):
+                    return 'noisy'
+        if plan.get('selection') and not plan['selection']['headroom']:
+            return 'client_or_window'
+        if not plan.get('selection') or case['threads'] == 1 or len(plan['engines']) == 1:
+            return 'descriptive_only'
+        candidate = paired.winner(rows, plan['engines'], metric)
+        return 'observed:'+candidate if candidate != 'unresolved' else candidate
     return decide(values, plan['control'], metric)
 
 
@@ -86,7 +124,10 @@ def report(root, checksum, output):
     require(digest(root/'plan.json') == checksum, 'not the preregistered plan')
     require(plan['source'] == source(), 'use original tool revision')
     require(json.loads((root/'SHA256.json').read_bytes()) == inventory(root), 'edited receipts')
-    require(plan['cases'] == suite(plan['profile']), 'workload changed')
+    if plan['profile'] == timed.PROFILE:
+        timed.validate(plan)
+    else:
+        require(plan['cases'] == suite(plan['profile']), 'workload changed')
     if plan['profile'] == 'compact':
         require(plan['contract'] == 'memory' and plan['warmup'] == COMPACT_WARMUP
                 and plan['settle'] == COMPACT_SETTLE, 'compact protocol changed')
@@ -94,7 +135,7 @@ def report(root, checksum, output):
         require(plan['review']['engines'] == plan['engines'] and
                 plan['review']['contract'] == plan['contract'], 'review mismatch')
     groups = {case['name']: [] for case in plan['cases']}
-    results, summary, decisions = [], [], []
+    results, summary, decisions, intervals = [], [], [], []
     for ident, case, arm, meta in windows(plan):
         r = extract(root/ident, meta, case, plan['engines'][arm])
         groups[meta['case']].append(r)
@@ -102,20 +143,42 @@ def report(root, checksum, output):
     for case in plan['cases']:
         name = case['name']
         rows = groups[name]
-        scheduled = order([*plan['engines'], 'AA'], plan['rounds'], [plan['seed'], name])
+        scheduled = order(timed.arms(plan), plan['rounds'], [plan['seed'], name])
         require(plan['schedule'][name] == (scheduled[:1] if plan['profile'] == 'smoke' else scheduled),
                 'incomplete schedule')
         decisions.append(dict(case=name, **{k: score(rows, plan, case, k) for k in METRICS}))
-        for arm in [*plan['engines'], 'AA']:
+        if plan['profile'] == timed.PROFILE and not any(r['error'] for r in rows):
+            for metric in METRICS:
+                intervals.extend(dict(case=name, decision=decisions[-1][metric], **effect)
+                                 for effect in paired.effects(rows, plan['engines'], metric))
+        for arm in timed.arms(plan):
             subset = [r for r in rows if r['arm'] == arm]
             if any(r['error'] for r in subset):
                 continue
             summary.append(dict(case=name, arm=arm, **{k: median(r[k] for r in subset)
                                                         for k in METRICS}))
+    if plan['profile'] == timed.PROFILE:
+        require(not any(row['error'] for row in results), 'incomplete campaign: no publication')
     output.mkdir(parents=True, exist_ok=False)
     table(output/'pairs.csv', results)
     table(output/'summary.csv', summary)
     table(output/'decisions.csv', decisions)
+    if plan['profile'] == timed.PROFILE:
+        machine = dict(plan['hardware'],**{k:json.loads((root/(k+'.json')).read_bytes()) for k in ('before','after')})
+        derived,points,coverage,groups,aggregate = dashboard.build(plan,summary,decisions,intervals,results,output,checksum,machine=machine)
+        table(output/'composite-cases.csv',[dict(cores=g['cores'],axis=g['axis'],mode=g['mode'],
+              case=c,reason=g['excluded'].get(c,'included')) for g in groups
+              for c in [*g['included'],*g['excluded']]])
+        if aggregate:
+            table(output/'composite.csv',aggregate)
+        table(output/'pareto.csv',points)
+        table(output/'coverage.csv',coverage)
+        table(output/'efficiency.csv',derived)
+        table(output/'origins.csv', [dict(engine=name, version=e['version'], sha256=e['sha256'],
+              **{k:e.get('origin', {}).get(k, '') for k in ('kind','url','artifact','revision','commands')})
+              for name,e in plan['engines'].items()])
+    if intervals:
+        table(output/'intervals.csv', intervals)
     for metric in METRICS:
         print(metric, 'planned', len(groups),
               {v: sum(d[metric] == v for d in decisions) for v in sorted({d[metric] for d in decisions})})

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+<title>RESP / Performance Atlas</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#162e38;font:14px/1.55 Inter,system-ui,"Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}button,select{font:inherit;cursor:pointer;color:inherit}button{background:none;border:0;padding:8px 14px;border-radius:7px;font-weight:600}button:hover{background:#dceae9}button:focus-visible,select:focus-visible{outline:3px solid #0ba990}header{background:#102d38;color:white;position:relative;overflow:hidden}main,.wrap{width:min(1240px,93%);margin:auto}.top,.row,nav,.controls,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.top,.row{justify-content:space-between}.top{padding:22px 0;border-bottom:1px solid #ffffff25}.brand{font-size:15px;font-weight:750;letter-spacing:2px}.brand i{display:inline-block;width:20px;height:16px;background:repeating-linear-gradient(90deg,#5ce7c0 0 4px,transparent 4px 7px);transform:skew(-15deg);vertical-align:-2px;margin-right:12px}.lang{border:1px solid #ffffff55;color:white}.lang:hover{background:#28535a}.hero{padding:30px 0 34px;position:relative}.art{position:absolute;right:0;bottom:-5px;width:42%;opacity:.75;pointer-events:none}.eyebrow,small{font:600 11px/1.6 ui-monospace,monospace;letter-spacing:1.3px}.eyebrow{color:#71e7cb}h1{font-size:clamp(26px,3vw,42px);margin:6px 0;letter-spacing:-1px;line-height:1.35}h2{font-size:18px;margin:0 0 4px;letter-spacing:-.35px}h3{font-size:15px}p{margin:5px 0;color:#546c77}.hero p{color:#c0d6db;max-width:63%}.pill{display:inline-block;background:#e1f4ef;color:#116350;padding:4px 9px;border-radius:6px;font-size:12px;font-weight:650}.warn{background:#fff1d9;color:#855214}.demo{background:#ffd287;color:#452e0e;padding:4px 10px;border-radius:5px;font-weight:bold;font-size:12px;letter-spacing:0}.grid{display:grid;grid-template-columns:1.13fr 1fr;gap:18px;margin:18px 0}.box,.stats,.controls{background:white;border:1px solid #dfe6e9;border-radius:14px;box-shadow:0 2px 4px #0b354004;min-width:0}.box{padding:22px;margin-bottom:18px}.grid .box{margin:0}.stats{display:grid;grid-template-columns:repeat(4,1fr);padding:21px 0;margin:20px 0}.stats section{padding:0 24px;border-left:1px solid #dde6e7}.stats section:first-child{border:0}.stats b{display:block;font-size:27px;letter-spacing:-.8px}.stats span,small{color:#516c77}nav{gap:8px;margin-bottom:16px}nav button[aria-selected=true]{color:white;background:#143e49}.controls{padding:14px 18px;gap:20px;margin-bottom:16px}select{border:1px solid #d6e1e5;border-radius:7px;max-width:100%;padding:7px 10px;background:white;font-weight:550}label{min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:10px;color:#415e69}.controls label:first-child{flex:1}.controls select{color:#183843}.sub{font-size:12px;color:#59707a}.bars{display:grid;gap:12px;margin:24px 0 16px}.bar{display:grid;grid-template-columns:minmax(75px,22%) 1fr 84px;align-items:center;gap:12px;font-size:13px}.bar strong{overflow:hidden;text-overflow:ellipsis}.bar b{text-align:right}.track{height:13px;border-radius:4px;background:#f1f5f7}.fill{border-radius:4px;height:100%}.legend{font-size:12px;gap:8px 14px;overflow-wrap:anywhere}.dot{width:9px;height:9px;display:inline-block;border-radius:3px;margin-right:6px}.plot{width:100%;display:block;margin:10px 0}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:13px;margin:14px 0}td,th{text-align:right;padding:11px 12px;border-bottom:1px solid #e6ebef}th{font-size:12px;background:#f4f7f8;color:#526b76}td:first-child,th:first-child{text-align:left}tr:hover td{background:#f5faf9}.note{border-left:3px solid #188e7b;background:#e6f4f0;padding:12px 15px;margin:16px 0;border-radius:0 8px 8px 0;line-height:1.7}.note.warn{background:#fff3dc;border-color:#d59423}code{overflow-wrap:anywhere;white-space:normal;font-size:12px}footer{padding:12px 0 35px;color:#58717b;font-size:12px}a{color:#086a65}.muted{color:#526d77}.metric{font-weight:700}.right{margin-left:auto}
+@media(max-width:850px){.grid{grid-template-columns:1fr}.art{display:none}.hero p{max-width:100%}.stats{grid-template-columns:1fr 1fr;row-gap:15px}.stats section{padding:0 16px}.stats section:nth-child(3){border:0}.controls label:first-child{flex-basis:100%}.box{padding:16px}.stats b{font-size:22px}.bar{gap:7px;grid-template-columns:26% 1fr 74px}.brand{font-size:12px}.top{gap:6px}.lang{padding:6px 9px}nav{gap:2px}nav button{padding:7px 9px}.hero{padding:22px 0}}
+@media print{nav,.lang{display:none}.box,.stats{break-inside:avoid}*{print-color-adjust:exact}.grid{display:block}.grid .box{margin-bottom:12px}}
+
+.pareto{grid-template-columns:minmax(0,2.45fr) minmax(264px,1fr)}.inspect{color:#fff;background:#113744;border:0;overflow-wrap:anywhere}.inspect p,.inspect small{color:#c0dce1}.inspect h2{font-size:23px;margin-top:15px}.inspect .big{font-size:26px;margin-top:16px;font-weight:650}.inspect hr{border:0;border-top:1px solid #ffffff33;margin:20px 0}.inspect .track{background:#ffffff20;margin:10px 0;height:8px}.inspect .pill{background:#174d54;color:#81f3da}.canvas{margin:10px 0}.canvas svg{min-width:500px}.legend button{font-size:12px;padding:5px 8px}.picked,.seg button[aria-pressed=true]{background:#d8f2ec;color:#075c50}.seg{display:flex;border:1px solid #dce6e8;padding:3px;border-radius:9px}.seg button{font-size:13px}.controls{gap:14px}.controls label:first-child:has(#tier){flex:none}label:has(#scenario){flex:1}.tile{width:32px;padding:5px 0}.tile.in{background:#c6f0e6;color:#00675a}.tile.out{background:#edf2f5}.tile.off{color:#95a6ae}.tile:hover{outline:2px solid #118475}td:has(.tile),th:has(span[title]){text-align:center;padding:6px}.scroll .track{height:5px;margin-top:6px}#caseKey button{font-size:11px;color:#4a6974;padding:6px}summary{cursor:pointer;font-weight:bold}.hero{padding:19px 0 22px}.stats{padding:12px 0;margin:14px 0}.stats b{font-size:23px}
+@media(max-width:910px){.pareto{grid-template-columns:1fr}.controls label:has(#scenario){flex-basis:100%}.seg{margin:auto}.inspect .big{font-size:21px}.canvas svg{min-width:440px}}@media(max-width:550px){.hero{padding:14px 0}.top{padding:15px 0}.controls{gap:10px;padding:12px}.controls label{font-size:12px}nav button{font-size:12px;padding:6px}.canvas svg{min-width:0}.canvas{margin:15px -8px}.legend{gap:3px}.box h2{font-size:16px}}
+.membership{background:#ebf6f3;color:#155e56;padding:9px 12px;border-radius:8px;font-size:12px;margin:12px 0}.membership button{display:block;text-align:left;font-size:12px}.membership summary{font-weight:600}
+</style>
+<header><div class="wrap"><div class="top"><span class="brand"><i></i>RESP / BENCHMARK</span><span id="tag" class="right"></span><button class="lang" id="lang">English</button></div><div class="hero"><svg class="art" viewBox="0 0 500 180" id="art" aria-hidden="true"></svg><div class="eyebrow">PERFORMANCE ATLAS &nbsp; / &nbsp; RESP2</div><h1 id="title"></h1><p id="desc"></p></div></div></header>
+<main><div class="stats" id="stats"></div><nav id="nav"></nav><div id="controls" class="controls"></div><div id="view"></div><footer id="foot"></footer></main>
+<script id="data" type="application/json">@@DATA@@</script>
+<script>
+const $=id=>document.getElementById(id),d=JSON.parse($('data').textContent),colors=['#078579','#366cbe','#db8855','#7966b5','#b74f76','#369cb2','#809339','#6b8298'];
+let en=false,page=0,scene=d.cases.filter(n=>n.startsWith('cpu'+d.tiers.at(-1)+'-'))[0],metric='ops_s';
+const t=(cn,eng)=>en?eng:cn, esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),fmt=(v,n=0)=>v==null?'—':v.toLocaleString('en-US',{maximumFractionDigits:n}),color=a=>colors[d.names.indexOf(a)%colors.length],dot=a=>'<i class="dot" style="background:'+color(a)+'"></i>'+esc(a);
+$('art').innerHTML=Array.from({length:17},(_,i)=>'<path d="M0 '+(156+i*2)+' C150 '+(155-i*5)+',184 '+(12+i*8)+',285 '+(72+i*4)+' S435 '+(145-i*9)+',510 '+(10+i*4)+'" stroke="#5ae4c2" stroke-opacity="'+(.16+i*.035)+'" fill="none"/>').join('');
+function status(v){
+const m={single_service:['单服务','Single service'],descriptive_only:['仅描述','Descriptive'],noisy:['重复波动大','Noisy controls'],config_unverified:['配置未核实','Config unverified'],client_or_window:['客户端或窗口异常','Client or window risk'],client_scaling:['发压余量不足','Client scaling risk'],insufficient:['样本不足','Insufficient samples'],unresolved:['未分出优势','Inconclusive'],matched:['匹配','Matched'],unknown:['未知','Unknown'],mismatch:['不符','Mismatch']};
+return v.startsWith('observed:')?t('观测优势 · ','Observed lead · ')+v.slice(9):m[v]?t(...m[v]):v}
+const table=(h,b)=>'<div class="scroll"><table><thead><tr>'+h.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+b.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+function box(title,sub,body){return '<section class="box"><h2>'+title+'</h2><p class="sub">'+sub+'</p>'+body+'</section>'}
+function select(id,title,opts,v){return '<label>'+title+'<select id="'+id+'">'+opts.map(([k,s])=>'<option value="'+esc(k)+'" '+(v===k?'selected':'')+'>'+esc(s)+'</option>').join('')+'</select></label>'}
+function chart(){
+const group=scene.slice(scene.indexOf('-')), points=d.rows.filter(r=>r.case.endsWith(group)),xs=[...new Set(points.map(r=>r.cores))].sort((a,b)=>a-b);
+if(xs.length<2)return '<div class="note">'+t('此场景只有一个核数档位。选择跨核 GET 或混合读写查看曲线。','This case has one CPU tier. Select cross-core GET or mixed reads and writes for a curve.')+'</div>';
+const max=Math.max(...points.map(r=>r.ops_s))*1.08,X=v=>60+412*xs.indexOf(v)/(xs.length-1),Y=v=>228-200*v/max;
+let svg='<svg class="plot" role="img" aria-label="OPS/s" viewBox="0 0 500 265">';
+for(let i=0;i<=4;i++){let v=max*i/4,y=Y(v);svg+='<path stroke="#e2ebee" d="M60 '+y+' H472"/><text x="52" y="'+(y+4)+'" font-size="11" fill="#56717c" text-anchor="end">'+(v>999999?fmt(v/1e6,2)+'M':v>999?fmt(v/1000,1)+'k':fmt(v))+'</text>'}
+xs.forEach(n=>svg+='<text x="'+X(n)+'" y="249" font-size="12" fill="#53707a" text-anchor="middle">'+n+t(' 核',' CPU')+'</text>');
+d.names.forEach(a=>{let p=points.filter(r=>r.arm===a).sort((a,b)=>a.cores-b.cores);svg+='<polyline fill="none" stroke="'+color(a)+'" stroke-width="2.4" points="'+p.map(r=>X(r.cores)+','+Y(r.ops_s)).join(' ')+'"/>';p.forEach(r=>svg+='<circle cx="'+X(r.cores)+'" cy="'+Y(r.ops_s)+'" r="4" fill="'+color(a)+'" stroke="#fff"><title>'+esc(a)+' · '+fmt(r.ops_s)+'</title></circle>')});
+return svg+'</svg><div class="legend">'+d.names.map(a=>'<span>'+dot(a)+'</span>').join('')+'</div>'
+}
+function tradeoff(rows){
+const hi=Math.max(...rows.map(r=>r.ops_s),1)*1.08,tail=Math.max(...rows.map(r=>r.p99_us),1)*1.1;
+let svg='<svg class="plot" viewBox="0 0 540 247" role="img" aria-label="OPS/s × P99"><g fill="#526b76" font-size="11"><text x="3" y="13">P99 µs</text><text x="480" y="245">OPS/s</text>';
+for(let i=0;i<=4;i++){
+let y=206-i*44,x=55+i*113;
+svg+='<path stroke="#e2ebee" d="M55 '+y+'H507 M'+x+' 30V206"/><text text-anchor="end" x="48" y="'+(y+4)+'">'+fmt(tail*i/4,1)+'</text><text text-anchor="middle" x="'+x+'" y="224">'+fmt(hi*i/4)+'</text>'}
+svg+='</g>';
+for(const r of rows){
+let x=55+r.ops_s/hi*452,y=206-r.p99_us/tail*176;
+svg+='<circle cx="'+x+'" cy="'+y+'" r="6" fill="'+color(r.arm)+'" stroke="white"><title>'+esc(r.arm)+' · '+fmt(r.ops_s)+' OPS/s · '+fmt(r.p99_us,2)+' µs</title></circle>'}
+return svg+'</svg><div class="legend">'+rows.map(r=>'<span>'+dot(r.arm)+'</span>').join('')+'</div>'
+}
+@@FRONTIER@@
+const tabs=['overview','performance','paired','evidence','methods','hardware'],cache=new Map(),reportChunks=new Map();
+let loadId=0;
+function load(key){
+if(!cache.has(key)){
+const tag=document.createElement('script');tag.src=d.chunks[key];
+cache.set(key,new Promise((ok,fail)=>{tag.onload=ok;tag.onerror=fail;document.head.append(tag)}))
+}
+return cache.get(key)
+}
+function route(){page=Math.max(0,tabs.indexOf(location.hash.slice(1)));render()}
+addEventListener('hashchange',route);
+async function render(){
+const id=++loadId;
+document.documentElement.lang=en?'en':'zh-CN';$('lang').textContent=t('English','简体中文');
+$('title').textContent=t('服务端性能分析','Server performance');
+$('tag').innerHTML=d.demo?'<span class="demo">'+t('模拟数据 · 非实测','DEMO · SYNTHETIC')+'</span>':'';
+$('desc').textContent=t('同一台主机，同一组负载。按场景查看吞吐、尾延迟和资源开销。','Same host and workloads. Explore throughput, tail latency and resource use by scenario.');
+$('stats').innerHTML=[[t('服务端','Services'),d.names.length],[t('物理核档位','CPU tiers'),d.tiers.join(' / ')],[t('场景 × 轮次','Cases × rounds'),d.cases.length+' × '+d.rounds],[t('含对照的窗口数','Windows incl. controls'),fmt(d.windows)]].map(([k,v])=>'<section><span>'+k+'</span><b>'+v+'</b></section>').join('');
+$('nav').innerHTML=[t('综合总览','Overview'),t('性能详情','Performance'),t('配对分析','Paired effects'),t('证据核验','Evidence'),t('测试方法','Methods'),t('机器配置','Hardware')].map((v,i)=>'<button aria-selected="'+(page===i)+'" data-i="'+i+'">'+v+'</button>').join('');
+$('nav').querySelectorAll('button').forEach(b=>b.onclick=()=>{location.hash=tabs[+b.dataset.i]});
+const key=page===0?'overview'+scene.split('-')[0].slice(3):tabs[page];
+$('controls').style.display='none';
+$('view').innerHTML='<div class="box">'+t('加载中…','Loading…')+'</div>';
+try{await load(key)}catch{cache.delete(key);if(id===loadId)$('view').textContent=t('此页资源加载失败，请保留完整报告目录并重试。','Failed to load. Keep all report files together and retry.');return}
+if(id!==loadId)return;Object.assign(d,reportChunks.get(key));
+$('foot').textContent='RESP / BENCHMARK · '+d.scope+' · '+d.checksum.slice(0,12);
+if(page===4||page===5){
+$('view').innerHTML=page===4?methodView():machineView();
+document.querySelectorAll('.jump').forEach(b=>b.onclick=()=>{scene=b.dataset.case;combined=false;focusArm='';location.hash='overview';scrollTo(0,0)});
+return
+}
+const metrics={ops_s:t('吞吐量','Throughput')+' · OPS/s',p99_us:'P99 · µs',p999_us:'P99.9 · µs',cpu_us:'CPU · µs/op',Pss:'PSS · MiB',Pss_Anon:'PSS anon · MiB',Pss_File:'PSS file · MiB'};
+if(page===0){overview(metrics);$('foot').textContent='RESP / BENCHMARK · '+d.scope+' · '+d.checksum.slice(0,12);return}
+const rows=page===1?d.rows.filter(r=>r.case===scene):[],result=page===3?'':d.decisions.find(r=>r.case===scene)[metric],warn=!['descriptive_only','unresolved'].includes(result)&&!result.startsWith('observed:');
+$('controls').style.display=page===3?'none':'flex';
+$('controls').innerHTML=select('scenario',t('场景','Scenario'),d.cases.map(n=>[n,n.replace(/^cpu(\d+)-/,'$1'+t(' 核 · ',' CPU · '))]),scene)+select('metric',t('指标','Metric'),Object.entries(metrics),metric)+'<span class="pill '+(warn?'warn':'')+'">'+esc(status(result))+'</span>';
+$('scenario').onchange=e=>{scene=e.target.value;render()};$('metric').onchange=e=>{metric=e.target.value;render()};
+const explanation={client_or_window:t('存在发压线程繁忙、采样缺失或计时异常。','A busy load thread, missing CPU samples or abnormal timing was detected.'),client_scaling:t('增加发压线程后吞吐仍明显上升。','Throughput still rose noticeably with more generator threads.'),noisy:t('重复对照的配对差异超过 5%。','Paired control variation exceeds 5%.'),insufficient:t('有效批次数不足或存在非正值。','Too few batches or non-positive measurements.'),config_unverified:t('至少一个窗口的持久化或内存配置缺失或不匹配。','Persistence or memory settings are missing or differ in at least one window.'),unresolved:t('配对检验未分出优势，不能推断性能相同。','Paired tests are inconclusive. This does not establish equivalence.'),descriptive_only:t('只展示测量值，不作胜负判断。','Measurements only. No winner inferred.')};
+const scopeNote=d.requested==='auto'&&d.scope==='kv'?'<div class="note warn">'+t('自动选择基础键值范围。','Automatically limited to key-value workloads. ')+(d.reason.includes('unsupported')?t('完整命令探测未通过。','Full command probe failed.'):t('完整矩阵超出时间预算。','Full matrix exceeds the budget.'))+'</div>':'';
+const note='<div class="note '+(warn?'warn':'')+'">'+(explanation[result]||t('通过本场景统计门槛，仅代表本次观测。','Passed this case’s statistical gates for this run only.'))+' '+t('图表按服务名称排列。','Services are ordered by name.')+'</div>';
+let body='';
+if(page===1){
+const max=Math.max(...rows.map(r=>r[metric]),1e-9);
+const bars='<div class="bars">'+rows.map(r=>'<div class="bar"><strong title="'+esc(r.arm)+'">'+esc(r.arm)+'</strong><div class="track"><div class="fill" style="width:'+100*r[metric]/max+'%;background:'+color(r.arm)+'"></div></div><b>'+fmt(r[metric],metric==='ops_s'?0:2)+'</b></div>').join('')+'</div>';
+body='<div class="grid">'+box(metrics[metric],t('跨轮中位数','Median across rounds')+' · '+(metric==='ops_s'?t('越高越好','Higher is better'):t('越低越好','Lower is better')),bars+note)+box(t('多核扩展曲线','CPU scaling'),t('同一负载 · 吞吐量 OPS/s · 横轴为离散档位','Same workload · OPS/s · categorical CPU tiers'),chart())+'</div>';
+body+=box(t('吞吐、延迟与资源效率','Throughput, latency and efficiency'),t('效率 = 相对单核的吞吐倍数 ÷ 分配核数。缺少单核基线时显示 —。','Efficiency = speedup over one core ÷ allocated cores. A dash means no baseline.'),table([t('服务','Service'),'OPS/s','P99 µs','P99.9 µs','CPU µs/op','PSS MiB',t('OPS/s 每核','OPS/s per core'),'OPS/s / GiB',t('加速比','Speedup'),t('效率','Efficiency')],rows.map(r=>[dot(r.arm),fmt(r.ops_s),fmt(r.p99_us,2),fmt(r.p999_us,2),fmt(r.cpu_us,2),fmt(r.Pss,2),fmt(r.per_core),fmt(r.per_gib),r.speedup==null?'—':fmt(r.speedup,2)+'×',r.efficiency==null?'—':fmt(r.efficiency,1)+'%'])));
+const frontier=rows.filter(a=>!rows.some(b=>b.ops_s>=a.ops_s&&b.p99_us<=a.p99_us&&(b.ops_s>a.ops_s||b.p99_us<a.p99_us)));
+body+='<div class="grid">'+box(t('吞吐与尾延迟','Throughput and tail latency'),t('右侧吞吐更高，下方 P99 更低。','Higher throughput to the right. Lower P99 toward the bottom.'),tradeoff(rows))+box(t('如何看这组数据','Reading this scenario'),t('按中位数比较 · 不等同统计判胜','Median comparisons · not a statistical verdict'),'<h3>'+t('吞吐与延迟的取舍','Throughput and latency trade-offs')+'</h3><p>'+t('在当前场景，没有其他服务能同时在吞吐和 P99 两项都不差且至少一项更好。符合这一条件的有','No peer matches or improves both throughput and P99 while improving at least one for the following services.')+'</p><div class="note">'+frontier.map(r=>dot(r.arm)).join(' &nbsp; ')+'</div><p>'+t('短窗口主要反映闭环请求，不能据此推断长期稳定性、持久化开销或真实用户延迟。','Short closed-loop windows do not establish long-term stability, persistence costs or end-user latency.')+'</p>')+'</div>';
+body+=box(t('按场景查看判定','Scenario decisions'),t('各指标独立判断，不合并为总分。','Metrics are judged separately. No composite ranking.'),table([t('场景','Scenario'),'OPS/s','P99','P99.9','CPU','PSS'],d.decisions.map(v=>[esc(v.case),...Object.keys(metrics).slice(0,5).map(k=>esc(status(v[k])))])));
+}else if(page===2){
+const pairs=d.intervals.filter(r=>r.case===scene&&r.metric===metric);
+body=box(t('逐轮配对差异','Round-paired differences'),t('倍率大于 1 有利于 A。区间按每对单独计算，需结合质量门槛解释。','Above 1 favors A. Intervals are per pair and subject to quality gates.'),note+(pairs.length?table(['A','B',t('优势倍率','Advantage'),t('区间下界','Lower'),t('区间上界','Upper'),t('覆盖率下限','Min coverage'),'log MAD'],pairs.map(r=>[dot(r.a),dot(r.b),fmt(r.advantage_ratio,3)+'×',fmt(r.lower,3),fmt(r.upper,3),fmt(100*r.coverage,2)+'%',fmt(r.log_mad,4)])):t('没有可计算的有效配对。','No eligible pairs.')));
+}else{
+body=box(t('证据与异常检查','Evidence and diagnostics'),t('未核实的发行来源不会被标成官方构建。','Unverified distributions are not labeled official.'),table([t('服务','Service'),t('发行资产匹配','Release match'),t('配置','Config'),t('最忙线程峰值','Max thread'),t('发压倍率中位数','Median load ratio'),'SHA-256'],d.evidence.map(r=>[dot(r.name),esc(r.version||t('未核实','Unverified')),r.config.map(status).join(' / '),r.busy==null?'—':fmt(r.busy,1)+'%',r.scale?fmt(r.scale,2)+'×':'—','<code title="'+esc(r.sha)+'">'+esc(r.sha.slice(0,16))+'…</code>'])));
+body+=box(t('测量方法','Measurement protocol'),d.scope+' · RESP2 · '+t('客户端来源','Client source')+' '+(d.clientVerified?t('匹配','Matched'):t('未核实','Unverified')), '<p>'+t('每轮采用平衡顺序，独立对照重复测量。同机串行执行，服务端与发压端分配不同物理核。','Balanced order and repeated controls. Services run serially on separate physical cores from the client.')+'</p><p>'+t('统计优势需对每个对手超过 5%，逐对符号检验并按候选数校正。没有跨场景总冠军。','An observed advantage must exceed 5% against every peer under sign tests adjusted by candidate count. No overall winner.')+'</p><p>'+t('正式窗口','Measured window')+' · '+(d.selection.seconds||2)+' s &nbsp; '+t('并发场景连接数','Concurrent connections')+' · '+(d.selection.clients||64)+' &nbsp; '+t('客户端线程','Generator threads')+' · '+(d.selection.threads||'—')+'</p><div class="note">'+t('本地签名用于完整性核验。时间戳仅证明摘要存在时间，不能证明测试公正。','Local signatures protect integrity. A timestamp establishes when a digest existed, not benchmark fairness.')+'</div><code>SHA-256 · '+esc(d.checksum)+'</code>');
+if(!d.demo)body+='<p><a href="../verification.json">'+t('查看签名、时间戳和重算记录','View signature, timestamp and replay status')+'</a></p>';
+if(d.pilot.capabilities)body+=box(t('命令行为探测','Command behavior'),t('临时空实例的独立探测结果','Separate probes on disposable instances'),table([t('服务','Service'),...Object.keys(Object.values(d.pilot.capabilities)[0])],Object.entries(d.pilot.capabilities).map(([k,v])=>[dot(k),...Object.values(v).map(ok=>ok?'✓':'×')])));
+}
+$('view').innerHTML=scopeNote+body;$('foot').textContent='RESP / BENCHMARK   ·   '+t('自动分析 · 仅适用于本机、本版本与所列负载','Automated analysis · Limited to this host, build and workload')+'   ·   '+d.checksum.slice(0,12)
+}
+$('lang').onclick=()=>{en=!en;render()};route();
+</script></html>

@@ -1,5 +1,6 @@
 """Linux, foreground servers only. Never connect to a pre-existing database."""
 import json
+import evidence
 import os
 from pathlib import Path
 import math
@@ -21,10 +22,25 @@ def require(ok, reason):
 
 
 def cpu_groups():
-    root = Path('/sys/fs/cgroup')
-    rel = next(s[3:] for s in Path('/proc/self/cgroup').read_text().splitlines() if s.startswith('0::'))
-    group = (root / rel.lstrip('/')).resolve()
-    require(group.is_relative_to(root) and (group/'cpu.stat').is_file(), 'need cgroup v2 CPU stats')
+    yield from controller_groups("cpu")
+
+
+def controller_groups(controller):
+    groups = [line.split(':', 2) for line in Path('/proc/self/cgroup').read_text().splitlines()]
+    v1 = next((path for _, controllers, path in groups if controller in controllers.split(',')), None)
+    rel = v1 or next(path for num, _, path in groups if num == '0')
+    for line in Path('/proc/self/mountinfo').read_text().splitlines():
+        prefix, suffix = line.split(' - ', 1)
+        kind, _, opts = suffix.split()[:3]
+        if (kind == 'cgroup' and v1 and controller in opts.split(',')) or (kind == 'cgroup2' and not v1):
+            base, mount = prefix.split()[3:5]
+            root = Path(mount)
+            if Path(rel).is_relative_to(base):
+                group = (root / Path(rel).relative_to(base)).resolve()
+                if group.is_relative_to(root) and (controller != 'cpu' or (group/'cpu.stat').is_file()):
+                    break
+    else:
+        raise ValueError('cannot locate '+controller+' cgroup')
     while True:
         yield group
         if group == root:
@@ -282,7 +298,7 @@ def window(plan, engine, case, out):
         with socket.socket() as test:
             test.bind(('127.0.0.1', 0))
             port = test.getsockname()[1]
-        argv = [s.replace('{port}', str(port)).replace('{dir}', temp) for s in engine['argv']]
+        argv = [s.replace('{cores}', str(len(plan['server_cpus']))).replace('{port}', str(port)).replace('{dir}', temp) for s in engine['argv']]
         server = launch(argv, plan['server_cpus'], folder, log)
         try:
             for _ in range(600):
@@ -297,13 +313,19 @@ def window(plan, engine, case, out):
             require(digest(Path(f'/proc/{server.pid}/exe')) == engine['sha256'], 'wrong executable')
             query(port, [(['PING'], b'PONG'), (['DBSIZE'], 0)])
 
+            if case is None:
+                from pilot import capabilities
+                return capabilities(port)
+            timed = plan.get('profile') == 'two-hour'
+            before = evidence.settings(port) if timed else None
+
             def run(phase, args, duration):
                 dest = out/(phase+'.json')
                 path = out/(phase+'.log')
                 cmd = [plan['client'], '-s', '127.0.0.1', '-p', str(port),
                        '--print-percentiles=50,99,99.9', '--json-out-file='+str(dest), *args]
                 (out/(phase+'.argv')).write_text(json.dumps(cmd))
-                samples = []
+                samples, threads = [], []
                 stats = [g/'cpu.stat' for g in cpu_groups() if (g/'cpu.stat').is_file()]
                 def throttled():
                     return sum(int(dict(line.split() for line in stat.read_text().splitlines()).get('nr_throttled', 0))
@@ -318,10 +340,12 @@ def window(plan, engine, case, out):
                             require(elapsed < duration+60, 'generator timed out')
                             if phase == 'measure':
                                 samples.append([elapsed, memory(server.pid)])
+                                if timed and .1 <= elapsed <= duration-.15:
+                                    threads.append(evidence.snapshot(proc.pid))
                             try:
                                 # Keep the original PSS cadence but reduce end-of-window polling lag.
                                 remaining = duration - elapsed
-                                proc.wait(timeout=.025 if duration == 2 and remaining < .21 else .2)
+                                proc.wait(timeout=.025 if duration >= 2 and remaining < .21 else .2)
                             except subprocess.TimeoutExpired:
                                 pass
                         used, wall = cpu(server.pid)-start, time.monotonic()-t0
@@ -337,7 +361,10 @@ def window(plan, engine, case, out):
                 if phase != 'preload':
                     require(duration*.98 <= result['elapsed'] <= duration*1.1+.05, 'wrong test duration')
                 require(plan.get('profile') == 'smoke' or initial == throttled(), 'CPU throttled')
-                return dict(cpu_ns=used, wall=wall, samples=samples, completed=result['count'])
+                result_row = dict(cpu_ns=used, wall=wall, samples=samples, completed=result['count'])
+                if timed:
+                    result_row.update(thread_samples=threads, hz=os.sysconf('SC_CLK_TCK'))
+                return result_row
 
             if case['preload']:
                 run('preload', case['preload'], 900)
@@ -346,7 +373,7 @@ def window(plan, engine, case, out):
             verify(port, case)
             if case.get('expiring'):
                 query(port, [(['EXPIRE', f'memtier-{i}', 1], 1) for i in range(1, case['keys']+1)])
-            warm = case['args'].copy()
+            warm = evidence.reduced(case['args']) if timed else case['args'].copy()
             warm[warm.index('--test-time')+1] = str(plan['warmup'])
             first_write = time.monotonic()
             warm_count = run('warmup', warm, plan['warmup'])['completed']
@@ -359,6 +386,8 @@ def window(plan, engine, case, out):
             else:
                 verify(port, case, warm_count + receipt['completed'])
             require(server.poll() is None, 'server died')
+            if timed:
+                receipt.update(config_before=before, config_after=evidence.settings(port))
             return dict(receipt, server=argv, verified=case['keys'])
         finally:
             stop(server)

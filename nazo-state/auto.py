@@ -1,0 +1,153 @@
+"""Discover installed engines and preview the campaign. Only --run starts it."""
+import argparse
+import fcntl
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import time
+
+import attest
+import pilot
+import distribution
+import bench
+import replay
+import two_hour as timed
+from report import report
+from suite import digest
+
+BIND = ['--bind', '127.0.0.1', '--port', '{port}']
+MEMORY = BIND + ['--save', '', '--appendonly', 'no']
+THREADED = BIND + ['--dir', '{dir}', '--threads', '{cores}']
+COMMANDS = {
+    'nazo': (['nazo-state-server'], ['127.0.0.1:{port}', '128']),
+    'redis': (['redis-server'], MEMORY),
+    'valkey': (['valkey-server'], MEMORY),
+    'kevy': (['kevy', 'kevy-server'], THREADED + ['--no-aof']),
+    'kividb': (['kividb'], THREADED + ['--update-check', 'no']),
+    'dragonfly': (['dragonfly', 'dragonfly-x86_64', 'dragonfly-aarch64'],
+                  ['--bind=127.0.0.1', '--port={port}', '--proactor_threads={cores}',
+                   '--version_check=false', '--logtostderr', '--dbfilename=']),
+    'keydb': (['keydb-server'], MEMORY + ['--server-threads', '{cores}']),
+    'garnet': (['GarnetServer'], BIND),
+}
+
+
+def config(services=None):
+    missing = []
+
+    def locate(names):
+        for name in names:
+            path = shutil.which(name)
+            if path:
+                return str(Path(path).absolute())
+        missing.append(names[0])
+        return names[0]
+
+    cfg = dict(profile=timed.PROFILE, contract='memory', minimal=True, automatic=True,
+               seed=2026,
+               disk=tempfile.gettempdir(), client=locate(['memtier_benchmark']), engines={})
+    if services is None:
+        services = {key:key for key, (names, _) in COMMANDS.items() if any(shutil.which(n) for n in names)}
+    if not isinstance(services, dict):
+        raise ValueError('services must map labels to preset names or argv arrays')
+    for name, spec in services.items():
+        if not name.isascii() or not name.isidentifier() or name in ('AA','AA2'):
+            raise ValueError(f'invalid service label: {name}')
+        if isinstance(spec, str) and spec in COMMANDS:
+            names, args = COMMANDS[spec]
+        elif (isinstance(spec,list) and spec and all(isinstance(v,str) for v in spec)
+              and '{port}' in ' '.join(spec[1:])):
+            names, args = spec[:1], spec[1:]
+        else:
+            raise ValueError(f'{name}: expected preset or argv with {{port}}')
+        cfg['engines'][name] = dict(argv=[locate(names), *args], project=spec if isinstance(spec,str) else None)
+    return cfg, missing
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--run', type=Path, metavar='NEW_DIRECTORY')
+    parser.add_argument('--offline', action='store_true', help='disable public release lookups and FreeTSA')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--services', type=Path, help='JSON mapping from service labels to presets or argv')
+    selection.add_argument('--preset', nargs='+', choices=sorted(COMMANDS))
+    parser.add_argument('--scope', choices=['auto','kv','full'], default='auto')
+    args = parser.parse_args()
+    services = None
+    if args.services:
+        services = json.loads(args.services.read_bytes())
+        if not services:
+            parser.error('empty service list')
+    elif args.preset:
+        services = {name:name for name in args.preset}
+    cfg, missing = config(services)
+    cfg['requested_scope'] = args.scope
+    if not cfg['engines']:
+        parser.error('no preset executables found in PATH; specify --services or --preset')
+    cfg.update(timed.discover())
+    try:
+        cfg.update(timed.protocol(cfg))
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(json.dumps(dict(services=list(cfg['engines']), rounds=cfg['rounds'], scope=cfg['scope'],
+                          controls=[cfg[k] for k in ('control','control2') if k in cfg],
+                          server=cfg['server_cpus'], client=cfg['client_cpus'],
+                          tiers=timed.tiers(len(cfg['server_cpus'])), missing=missing,
+                          **cfg['budget']), indent=2), flush=True)
+    if not args.run:
+        return
+    if args.run and len(cfg['server_cpus'])<2 and len(cfg['engines'])==8 and args.scope=='full':
+        parser.error('full eight-service matrix requires at least four physical cores')
+    if missing:
+        parser.error('missing executables in PATH: '+', '.join(missing))
+    root = args.run.resolve()
+    with open('/tmp/nazo-resp-benchmark.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        root.mkdir(parents=True)
+        try:
+            start = time.monotonic()
+            with timed.deadline():
+                private = attest.keys(root)
+                plan = bench.freeze(cfg)
+                for name, engine in plan['engines'].items():
+                    origin = distribution.identify(engine['project'],engine['argv'][0],
+                                                   engine['sha256'],not args.offline)
+                    if origin:
+                        engine.update(origin=origin,version=origin['version'])
+                plan['client_origin'] = distribution.identify('memtier',plan['client'],
+                                                               plan['client_sha256'],not args.offline)
+                plan['signer_sha256'] = digest(root/'signer.pem')
+                plan['timestamp_requested'] = not args.offline
+                plan['pilot'] = pilot.collect(plan, root/'pilot', start)
+                plan['pilot_inventory'] = bench.inventory(root/'pilot')
+                plan.update(timed.protocol(plan))
+                plan['review']['protocol_sha256'] = timed.binding(plan)
+                timed.validate(plan)
+                print('selected',plan['scope'],plan['selection'],plan['scope_reason'],flush=True)
+                bench.write(root/'plan.json', plan)
+                checksum = digest(root/'plan.json')
+                replay.snapshot(root, plan)
+                print('plan timestamp',attest.sign(root/'plan.json',private,not args.offline),flush=True)
+                print('plan sha256', checksum, flush=True)
+                bench.run(root/'plan.json', checksum, root/'raw')
+            remaining = timed.LIMIT - 15 - (time.monotonic()-start)
+            if remaining <= 0:
+                raise timed.Deadline('no reporting budget')
+            with timed.deadline(remaining):
+                report(root/'raw', checksum, root/'report')
+                replay.seal(root, checksum)
+                status = attest.sign(root/'COMPLETE.json',private,not args.offline)
+                print('result timestamp',status,flush=True)
+                checked = replay.verify(root,checksum,digest(root/'COMPLETE.json'),initial=True)
+                bench.write(root/'verification.json',checked)
+                attest.sign(root/'verification.json',private,False)
+                replay.public_bundle(root)
+                print('report',root/'report/index.html',flush=True)
+        except BaseException:
+            (root/'INCOMPLETE').touch()
+            raise
+
+
+if __name__ == '__main__':
+    main()
