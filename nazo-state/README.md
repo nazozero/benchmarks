@@ -24,7 +24,7 @@ git clone --depth 1 https://github.com/nazozero/benchmarks.git && bash benchmark
 
 打开结果目录的 `report/index.html`。复核成功后自动生成 `public/`，包含可部署的 `report/`、逐轮数值、完成清单、签名、公钥、校验状态和已有时间戳。只发布这个目录，勿发布原始运行目录。它可以核对表格摘要，但不能独立替代全部原始回执。页面使用 URL 片段实现无刷新导航，支持前进与后退。按 Tab 和核数懒加载带内容摘要的脚本，复制时保留整个 report 目录。测试方法逐项展示冻结参数，机器配置展示可见 CPU、核数与配额、内存条、数据盘、虚拟内存及前后快照。缺失信息按不可见处理；容器可见的物理拓扑可能为虚拟拓扑。不会主动采集主机名、网卡地址或磁盘序列号。系统换页计数不能归因于特定服务。原始日志可能含环境信息，应保留在本地。
 
-[GitHub Pages 交互样例（合成数据）](https://nazozero.github.io/benchmarks/resp/)
+[项目首页](https://nazozero.github.io/benchmarks/) · [正确性报告](https://nazozero.github.io/benchmarks/correctness/) · [性能测试方法](https://nazozero.github.io/benchmarks/resp/) · [运行指南](https://nazozero.github.io/benchmarks/guide/)
 
 ## RESP2 自动预检和两小时模式
 
