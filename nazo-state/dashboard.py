@@ -45,7 +45,9 @@ def build(plan, summary, decisions, intervals, results, output, checksum, demo=F
     chunk('evidence',dict(evidence=evidence, pilot={'capabilities':plan.get('pilot',{}).get('capabilities')},
                           clientVerified=bool(plan.get('client_origin'))))
     chunk('performance',dict(rows=data,decisions=decisions))
-    chunk('paired',dict(intervals=intervals,decisions=decisions))
+    for i,case in enumerate(by_case):
+        chunk('paired'+str(i),dict(intervals=[r for r in intervals if r['case']==case],
+                                  decisions=[r for r in decisions if r['case']==case]))
     for tier in sorted({r['cores'] for r in data}):
         def subset(items):
             return [r for r in items if r['cores']==tier]

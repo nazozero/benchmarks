@@ -68,6 +68,8 @@ class Automation(unittest.TestCase):
             self.assertNotIn('@@DATA@@',html)
             self.assertNotIn('"advantage_ratio":',html)
             self.assertNotIn('SwapTotal',html)
+            self.assertEqual(len(list(Path(tmp).glob('paired*.js'))),19)
+            self.assertNotIn('cpu12-',next(Path(tmp).glob('paired0-*.js')).read_text())
             self.assertIn('SwapTotal',next(Path(tmp).glob('hardware-*.js')).read_text())
             self.assertIn('1:19',next(Path(tmp).glob('methods-*.js')).read_text())
             self.assertIn('SYNTHETIC',html)

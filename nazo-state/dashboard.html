@@ -68,7 +68,7 @@ $('desc').textContent=t('同一台主机，同一组负载。按场景查看吞�
 $('stats').innerHTML=[[t('服务端','Services'),d.names.length],[t('物理核档位','CPU tiers'),d.tiers.join(' / ')],[t('场景 × 轮次','Cases × rounds'),d.cases.length+' × '+d.rounds],[t('含对照的窗口数','Windows incl. controls'),fmt(d.windows)]].map(([k,v])=>'<section><span>'+k+'</span><b>'+v+'</b></section>').join('');
 $('nav').innerHTML=[t('综合总览','Overview'),t('性能详情','Performance'),t('配对分析','Paired effects'),t('证据核验','Evidence'),t('测试方法','Methods'),t('机器配置','Hardware')].map((v,i)=>'<button aria-selected="'+(page===i)+'" data-i="'+i+'">'+v+'</button>').join('');
 $('nav').querySelectorAll('button').forEach(b=>b.onclick=()=>{location.hash=tabs[+b.dataset.i]});
-const key=page===0?'overview'+scene.split('-')[0].slice(3):tabs[page];
+const key=page===0?'overview'+scene.split('-')[0].slice(3):page===2?'paired'+d.cases.indexOf(scene):tabs[page];
 $('controls').style.display='none';
 $('view').innerHTML='<div class="box">'+t('加载中…','Loading…')+'</div>';
 try{await load(key)}catch{cache.delete(key);if(id===loadId)$('view').textContent=t('此页资源加载失败，请保留完整报告目录并重试。','Failed to load. Keep all report files together and retry.');return}
