@@ -90,6 +90,11 @@ python3 -B auto.py --run results-001
 
 ### 可信证据和正式发布
 
+项目实测报告与统计胜出声明分开核验。2026-12-23 UTC 的 A48、B48、N48 是分机分时测量，保留原始 `DESCRIPTIVE_ONLY` 状态。它们不进入 `public/` 配对结论通道。Pages 通过 `measurements.py` 对已审查批次逐一核对固定完成摘要、签名、双时间戳、测量区间和报告哈希，从脱敏记录重算每个窗口，比较三批负载参数后才生成展示表。禁止用该表声明通过了统计胜出门槛。未登记批次不能替换这些数据。原始日志和私有计划留在本地。
+
+下述 `VERIFIED` 规则适用于统计比较发布通道。
+
+
 `auto.py --run` 和 `python3 -m correctness` 默认自动申请计划和完成时间戳。无需填写签发时间、签名或复核人。报告内的「可信证据」链接打开 `evidence.html`，显示 UTC 签发时间、摘要和凭证。网络不可用或指定 `--offline` 时可保留本地结果。成功执行测试不代表准许发布，只接受完整的 `public/`。不要上传整个运行目录。
 
 性能运行结束后检查 `status.json`。只有 `VERIFIED` 可正式发布。`DESCRIPTIVE_ONLY` 保留本地结果，可能由来源未核实、配置不明、发压余量不足、缺时间戳或覆盖不足导致。`INVALID` 表示验证失败，`INCOMPLETE` 表示运行中断或未完成。后两种情况都保留阻止发布的 INCOMPLETE 标记。测量质量由 `report/quality.json` 单独记录，QUALIFIED 不等于正式发布通过。
