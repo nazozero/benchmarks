@@ -45,6 +45,25 @@ function translate(){
    if($('q').oninput)updateCount()
  }
 }
+function loading(host,zh,en){
+ const overlay=document.createElement('div');
+ const delay=setTimeout(()=>{
+   overlay.className='loading';
+   overlay.setAttribute('role','status');
+   overlay.innerHTML=`<div class="loading-badge">
+    <svg viewBox="0 0 36 36" aria-hidden="true" stroke="#11443f" stroke-width="1.6" stroke-linejoin="round">
+     <path fill="#64b9b3" d="M3 24 18 16 33 24 18 32Z"/>
+     <path fill="#91debd" d="M3 18 18 10 33 18 18 26Z"/>
+     <path fill="#bcf675" d="M3 12 18 4 33 12 18 20Z"/>
+    </svg><span></span></div>`;
+   const label=overlay.querySelector('span');
+   label.dataset.zh=zh;
+   label.dataset.en=en;
+   label.textContent=say(zh,en);
+   host.prepend(overlay)
+ },160);
+ return ()=>{clearTimeout(delay);overlay.remove()}
+}
 async function data(path,parse=text=>text){
  if(!cache.has(path)){
    const req=fetch(path).then(r=>{if(!r.ok)throw Error(r.status);return r.text()}).then(parse);
@@ -57,7 +76,10 @@ function updateCount(){
  $('count').textContent=$('body').rows.length+' / 283'+say(' 项',' cases')
 }
 async function cases(){
- const q=$('q'),engine=$('engine'),status=$('status');
+ const q=$('q'),engine=$('engine'),status=$('status'),matrix=$('matrix');
+ if(matrix.hasAttribute('aria-busy'))return;
+ matrix.setAttribute('aria-busy','true');
+ const stop=loading(matrix,'正在加载逐项结果','Loading cases');
  try{
    const csv=await data(new URL('cases.csv',root).href);
    if(!q.isConnected)return;
@@ -83,6 +105,9 @@ async function cases(){
    $('reset').onclick=()=>{q.value=status.value='';engine.value='0';draw()};draw()
  }catch{
    if(q.isConnected)$('count').textContent=say('无法读取数据，请下载 CSV','Unable to load. Download CSV.')
+ }finally{
+   stop();
+   matrix.removeAttribute('aria-busy')
  }
 }
 function view(){
@@ -106,13 +131,19 @@ function content(html){
  if(!main)throw Error('Missing content');
  return main
 }
+let stopLoading;
 async function go(url,push){
  const id=++revision;
  if(url.pathname===root.pathname&&oldSections.includes(url.hash))url=new URL('correctness/'+url.hash,root);
  const path=url.pathname.replace(/index\.html$/,''),index=pages.indexOf(path);
  const previous=Number(document.body.dataset.section);
  const changed=previous!==index;
- if(changed)document.querySelector('main').setAttribute('aria-busy','true');
+ const current=document.querySelector('main');
+ stopLoading?.();
+ if(changed){
+   current.setAttribute('aria-busy','true');
+   stopLoading=loading(current.querySelector(':scope>.container'),'正在加载页面','Loading page')
+ }
  try{
    const main=await data(path,content);
    if(id!==revision)return;
@@ -120,22 +151,43 @@ async function go(url,push){
      history.replaceState({y:scrollY},'',location.href);
      history.pushState(null,'',url)
    }
-   document.querySelector('main').removeAttribute('aria-busy');
+   stopLoading?.();
+   stopLoading=null;
+   current.removeAttribute('aria-busy');
+   const oldHero=current.querySelector('.hero');
+   const oldHeight=oldHero.getBoundingClientRect().height;
+   if(changed||url.hash)oldHero.classList.remove('resizing');
    if(changed){
-     // Start both motions together once the requested content is ready.
+     // Start the indicator, hero and content together after the fetch.
      alignIndicator(nav[index]);
      main.dataset.enter=index>previous?'right':'left';
-     document.querySelector('main').replaceWith(main);
+     current.replaceWith(main);
      document.body.dataset.section=index;
      for(const a of nav)a.removeAttribute('aria-current');
      nav[index].setAttribute('aria-current','page');
      view();
+     // Leave deep links and restored scroll positions at their final offsets.
+     if((!url.hash||url.hash==='#top')&&(push||!history.state?.y)){
+       const hero=main.querySelector('.hero');
+       const height=hero.firstElementChild.getBoundingClientRect().height;
+       if(Math.abs(height-oldHeight)>1){
+         hero.style.setProperty('--old-height',oldHeight+'px');
+         hero.style.setProperty('--new-height',height+'px');
+         hero.classList.add('resizing')
+       }
+     }
      main.tabIndex=-1;
      main.focus({preventScroll:true})
    }
    if(!push&&history.state?.y!=null)scrollTo(0,history.state.y);
    else scrollPage()
- }catch{if(id===revision)location.assign(url)}
+ }catch{
+   if(id===revision){
+     stopLoading?.();
+     current.removeAttribute('aria-busy');
+     location.assign(url)
+   }
+ }
 }
 document.addEventListener('click',async e=>{
  const copy=e.target.closest('.copy');
