@@ -1,0 +1,2 @@
+engine,version,sha256,kind,url,artifact,revision,commands
+nazo,v0.1.1,831eaa2ba44098d39451a92d62f91fd27b7d29f34203c384b0d3e8a8cee9ae54,official_binary,https://github.com/nazozero/nazo-state/releases/download/v0.1.1/nazo-state-server-linux-amd64,nazo-state-server-linux-amd64,,

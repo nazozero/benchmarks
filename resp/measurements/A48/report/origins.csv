@@ -1,0 +1,5 @@
+engine,version,sha256,kind,url,artifact,revision,commands
+kevy,v7.0.0,0e3ef5660d98bf715822abb73a380fcac1ecc4bd091fea74c47f1af0630fbf0b,official_binary,https://github.com/goliajp/kevy/releases/download/v7.0.0/kevy-v7.0.0-x86_64-unknown-linux-gnu.tar.gz,kevy-v7.0.0-x86_64-unknown-linux-gnu.tar.gz,,
+kividb,v1.3.0,ce0920200528678adf1aa79993e36cfdbf4b060ec41037495a7a49cc94672868,official_binary,https://github.com/kividbio/kividb/releases/download/v1.3.0/kividb-linux-x86_64.tar.gz,kividb-linux-x86_64.tar.gz,,
+redis,unverified,c5bea04b57786e91591b3cf6da1ccefb328bf5bc590781a8d3948ef2fef35a0b,,,,,
+valkey,unverified,55d6e0b2deffb5b2d63d53d1cd3b20b58d4eefd62611caff7dbcbf54c766e58f,,,,,

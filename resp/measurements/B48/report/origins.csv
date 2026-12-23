@@ -1,0 +1,4 @@
+engine,version,sha256,kind,url,artifact,revision,commands
+dragonfly,v2.2.1,8c7e73251fdcb7fbe22c1d21b01a0239994319758d01fc4dcaae95982fe49b43,official_binary,https://github.com/dragonflydb/dragonfly/releases/download/v2.2.1/dragonfly-x86_64.tar.gz,dragonfly-x86_64.tar.gz,,
+garnet,v2.2.15,c531b703542220161abff6aee48cb26a62120166417319995897f636463ae61b,official_binary,https://github.com/microsoft/garnet/releases/download/v2.2.15/linux-x64-based.tar.xz,linux-x64-based.tar.xz,,
+keydb,unverified,b9637dfea7cb767ca8790895b8955e3fe2ef05f9983cd6c1fe89e60f13f353b4,,,,,
