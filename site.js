@@ -6,7 +6,22 @@ const cache=new Map([[pages[Number(document.body.dataset.section)],document.quer
 // Keep the shell mounted. Resolve its relative URLs before changing the address.
 for(const a of document.querySelectorAll('header a,footer a:not([href^="#"])'))a.href=a.href;
 for(const img of document.querySelectorAll('header img,footer img'))img.src=img.src;
-const nav=[...document.querySelectorAll('nav a')];
+const bar=document.querySelector('nav');
+const nav=[...bar.querySelectorAll('a')];
+let indicated=bar.querySelector('[aria-current]');
+function alignIndicator(target){
+ const rect=target.getBoundingClientRect();
+ bar.classList.toggle('sliding',target!==indicated);
+ bar.style.setProperty('--line-x',(rect.left-bar.getBoundingClientRect().left+bar.scrollLeft)+'px');
+ bar.style.setProperty('--line-width',rect.width+'px');
+ bar.classList.add('tracked');
+ indicated=target
+}
+function realign(){alignIndicator(indicated)}
+if('ResizeObserver' in window){
+ const sizes=new ResizeObserver(realign);
+ for(const el of [bar,...nav])sizes.observe(el)
+}else window.addEventListener('resize',realign);
 history.scrollRestoration='manual';
 const $=id=>document.getElementById(id);
 let english=false,revision=0,observer;
@@ -96,6 +111,7 @@ async function go(url,push){
  if(url.pathname===root.pathname&&oldSections.includes(url.hash))url=new URL('correctness/'+url.hash,root);
  const path=url.pathname.replace(/index\.html$/,''),index=pages.indexOf(path);
  const changed=Number(document.body.dataset.section)!==index;
+ if(nav[index]&&nav[index]!==indicated)alignIndicator(nav[index]);
  if(changed)document.querySelector('main').setAttribute('aria-busy','true');
  try{
    const main=await data(path,content);
@@ -133,7 +149,7 @@ document.addEventListener('click',async e=>{
  }
  if(e.target.closest('#language')){
    english=!english;try{localStorage.setItem('bench-lang',say('zh','en'))}catch{}
-   translate();return
+   translate();realign();return
  }
  const a=e.target.closest('a[href]');
  if(!a||a.hasAttribute('download')||e.button||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey)return;
@@ -144,4 +160,7 @@ document.addEventListener('click',async e=>{
 window.addEventListener('popstate',()=>go(new URL(location.href),false));
 if(location.pathname===root.pathname&&oldSections.includes(location.hash)){
  location.replace(new URL('correctness/'+location.hash,root))
-}else view()
+}else{
+ view();
+ realign()
+}
