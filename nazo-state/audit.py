@@ -32,6 +32,8 @@ def imprint(plan, checksum):
 
 def sanitize(row, raw, warm):
     def phase(data):
+        if 'histogram' in data:
+            return pick(data,'cycles count requests elapsed_ns clients histogram')
         stats = data['ALL STATS']
         t = stats['Totals']
         totals = pick(t,'Count Ops/sec Misses/sec Hits/sec Errors')

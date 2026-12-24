@@ -355,6 +355,12 @@ def window(plan, engine, case, out):
                 caps = capabilities(port)
                 caps.update(semantics(port))
                 return caps
+            custom = case.get('family') == 'extended'
+            if custom:
+                import extended
+                if plan.get('probe_only'):
+                    return extended.probe(port,case['op'])
+                program = out/'cycle.txt'
             timed = plan.get('profile') == 'two-hour'
             before = evidence.settings(port) if timed else None
 
@@ -363,6 +369,9 @@ def window(plan, engine, case, out):
                 path = out/(phase+'.log')
                 cmd = [plan['client'], '-s', '127.0.0.1', '-p', str(port),
                        '--print-percentiles=50,99,99.9', '--json-out-file='+str(dest), *args]
+                if custom:
+                    cmd = [plan['cycle_client'],str(port),str(duration),str(case['threads']),str(program)]
+                    path = dest
                 (out/(phase+'.argv')).write_text(json.dumps(cmd))
                 samples, threads = [], []
                 stats = [g/'cpu.stat' for g in cpu_groups() if (g/'cpu.stat').is_file()]
@@ -397,8 +406,11 @@ def window(plan, engine, case, out):
                 require(not re.search(r'error response|failed to|no reply|MISCONF|timeout:|connection refused',
                                       path.read_text(errors='replace'), re.I), 'client error')
                 raw = json.loads(dest.read_bytes())
-                result = metrics(raw, case)
-                response_bytes(raw, case)
+                if custom:
+                    result = extended.stats(raw,case,duration)
+                else:
+                    result = metrics(raw, case)
+                    response_bytes(raw, case)
                 if phase != 'preload':
                     require(duration*.98 <= result['elapsed'] <= duration*1.1+.05, 'wrong test duration')
                 require(plan.get('profile') == 'smoke' or initial == throttled(), 'CPU throttled')
@@ -407,6 +419,20 @@ def window(plan, engine, case, out):
                     result_row.update(thread_samples=threads, hz=os.sysconf('SC_CLK_TCK'))
                 return result_row
 
+            if custom:
+                checks = extended.prepare(port,case,program)
+                query(port,checks)
+                run('warmup',[],plan['warmup'])
+                query(port,checks)
+                time.sleep(plan['settle'])
+                check_owner(server,port,plan['server_cpus'])
+                baseline = evidence.runtime(port,server.pid)
+                receipt = run('measure',[],case['seconds'])
+                check_owner(server,port,plan['server_cpus'])
+                query(port,checks)
+                return dict(receipt,server=argv,verified=case['keys'],
+                            config_before=before,config_after=evidence.settings(port),
+                            runtime_before=baseline,runtime_after=evidence.runtime(port,server.pid))
             if case['preload']:
                 run('preload', case['preload'], 900)
             else:

@@ -1,6 +1,5 @@
 """Freeze, run and independently replay one same-host campaign."""
 import argparse
-import fcntl
 import hardware
 import two_hour as timed
 import json
@@ -213,6 +212,7 @@ if __name__ == '__main__':
         print(digest(args.output))
     elif args.task == 'run':
         with open('/tmp/nazo-resp-benchmark.lock', 'a') as lock:
+            import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if json.loads(args.input.read_bytes())['profile'] == timed.PROFILE:
                 with timed.deadline():

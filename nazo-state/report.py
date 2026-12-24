@@ -69,11 +69,19 @@ def extract(folder, meta, case, engine):
 def observation(row, meta, case, engine, raw, warm):
     require(all(row[k] == v for k,v in meta.items()), 'order mismatch')
     require(row['verified']==case['keys'], 'missing verification')
-    result = metrics(raw, case)
+    custom = case.get('family') == 'extended'
+    if custom:
+        import extended
+        result = extended.stats(raw,case,case['seconds'])
+    else:
+        result = metrics(raw, case)
     if 'cores' in case:
         audit.check_elapsed(row,case)
-        warm_result = metrics(warm, case)
-        response_bytes(warm, case)
+        if custom:
+            warm_result = extended.stats(warm,case,1)
+        else:
+            warm_result = metrics(warm, case)
+            response_bytes(warm, case)
         for phase,duration in ((warm_result,1),(result,case['seconds'])):
             require(duration*.98 <= phase['elapsed'] <= duration*1.1+.05, 'wrong duration')
         start,end = row['runtime_before'],row['runtime_after']
@@ -97,14 +105,15 @@ def observation(row, meta, case, engine, raw, warm):
             require(exp['live']==case['keys'], 'missing TTL keys')
         result.update(row['expiry'], misses_s=raw['ALL STATS']['Totals']['Misses/sec'],
                       hits_s=raw['ALL STATS']['Totals']['Hits/sec'])
-    response_bytes(raw, case)
+    if not custom:
+        response_bytes(raw, case)
     require(row['completed'] == result['count'], 'wrong completed count')
     require(row['cpu_ns'] > 0, 'no process CPU')
     samples = [m for t, m in row['samples'] if .1*case['seconds'] <= t <= .95*case['seconds']]
     require(len(samples) >= 2, 'insufficient PSS samples')
     mem = {k: median(m[k] for m in samples)/1024 for k in samples[0]}
     return dict(meta, **result, **mem, peak_sampled_mib=max(m['Pss'] for m in samples)/1024,
-                cpu_us=row['cpu_ns']/result['count']/1000, client_pct=raw['ALL STATS']['CPU']['avg_cpu_utilization_pct'],
+                cpu_us=row['cpu_ns']/result['count']/1000, client_pct=None if custom else raw['ALL STATS']['CPU']['avg_cpu_utilization_pct'],
                 wall=row['wall'], sha256=engine['sha256'], error='')
 
 

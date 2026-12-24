@@ -1,10 +1,16 @@
-const names = {nazo:'nazo-state', redis:'Redis', valkey:'Valkey', keydb:'KeyDB',
+const names = {__proto__:null,nazo:'nazo-state', redis:'Redis', valkey:'Valkey', keydb:'KeyDB',
   kividb:'KiviDB', kevy:'Kevy', dragonfly:'Dragonfly', garnet:'Garnet'};
 const format = n => n.toLocaleString('en-US',{maximumFractionDigits:2});
 const mean = values => values.length === 1 ? values[0] :
   Math.exp(values.reduce((sum,n)=>sum+Math.log(n),0)/values.length);
 
 function workload(id, say) {
+  if(id.includes('-extended-')){
+    const [cpu,op]=id.split('-extended-');
+    const command=op.replace(/-c\d+-p1$/,'');
+    const title=command==='queue'?say('消息队列','Queue'):command==='leaderboard'?say('排行榜','Leaderboard'):command.replaceAll('-',' ');
+    return cpu.slice(3)+' vCPU · '+title+' · P1';
+  }
   const [cpu, , op, size] = id.split('-');
   const [,clients,pipe] = id.match(/-(c\d+)-(p\d+)/);
   const label = ({
@@ -23,7 +29,8 @@ function summarize(rows, selected) {
     if (!cases.has(row.case)) cases.set(row.case,[]);
     cases.get(row.case).push(row);
   }
-  const points = Object.keys(names).map(db=>{
+  if(!cases.size)return [];
+  const points = [...new Set(rows.map(r=>r.db))].map(db=>{
     const subset = [...cases.values()].map(group=>group.find(r=>r.db===db));
     const average = key => mean(subset.map(r=>r[key]));
     const relative = (key,best) => mean(subset.map(r=>
@@ -41,7 +48,7 @@ function summarize(rows, selected) {
 
 function plot(svg, points, selected, say) {
   const width = svg.clientWidth;
-  if (!width) return;
+  if (!width || !points.length) return;
   const height = svg.clientHeight;
   svg.replaceChildren();
   const add = (tag,attrs,text) => {
@@ -59,15 +66,16 @@ function plot(svg, points, selected, say) {
   }
   const xmax=selected ? scaleMax(Math.max(...points.map(p=>p.x))) : 100;
   const ymax=scaleMax(Math.max(...points.map(p=>p.y)));
+  const yAt=value=>bottom-(bottom-top)*value/ymax;
   const latencyUnit=selected && ymax>=10000 ? 1000 : 1;
   const unit = selected ? (xmax>=1e6 ? 1e6 : 1000) : 1;
   for(let i=0;i<=ticks;i++){
-    const x=left+(right-left)*i/ticks, y=top+(bottom-top)*i/ticks;
+    const x=left+(right-left)*i/ticks, y=yAt(ymax*i/ticks);
     add('line',{x1:left,x2:right,y1:y,y2:y,class:'grid'});
     add('text',{x:left-10,y:y+4,'text-anchor':'end'},format(ymax*i/ticks/latencyUnit)+(selected?'':'×'));
     add('text',{x,y:bottom+22,'text-anchor':'middle'},format(xmax*i/ticks/unit)+(selected?'':'%'));
   }
-  const dots=points.map(p=>({...p,cx:left+(right-left)*p.x/xmax,cy:top+(bottom-top)*p.y/ymax}));
+  const dots=points.map(p=>({...p,cx:left+(right-left)*p.x/xmax,cy:yAt(p.y)}));
   add('polyline',{points:dots.filter(p=>p.front).map(p=>p.cx+','+p.cy).join(' '),
     fill:'none',stroke:'#138064','stroke-width':2});
   const labels=[];
@@ -92,7 +100,7 @@ function plot(svg, points, selected, say) {
   }
   const suffix=selected ? (unit===1e6?'M ops/s':'K ops/s') : '%';
   const legend=svg.previousElementSibling.firstElementChild;
-  legend.textContent='P99 ('+(selected?(latencyUnit===1000?'ms':'µs'):'×')+') ↑ '+say('越低越好','Lower is better');
+  legend.textContent='P99 ('+(selected?(latencyUnit===1000?'ms':'µs'):'×')+') ↓ '+say('越低越好','Lower is better');
   svg.nextElementSibling.textContent=say('吞吐量','Throughput')+' ('+suffix+') · '+say('越高越好','Higher is better')+' →';
   svg.setAttribute('aria-label',say('观测前沿','Observed frontier')+' · '+points.filter(p=>p.front).map(p=>names[p.db]).join(', '));
 }
@@ -100,10 +108,15 @@ function plot(svg, points, selected, say) {
 export function mount(section,rows){
   const select=section.querySelector('select'), svg=section.querySelector('svg');
   const cases=[...new Set(rows.map(r=>r.case))];
+  const common=cases.filter(c=>!rows.some(r=>r.case===c && r.status==='unsupported'));
+  const composite=rows.filter(r=>common.includes(r.case));
+  for(const row of rows) if(!Object.hasOwn(names,row.db)) names[row.db]=row.db;
   let points, say;
   function draw(){
     const selected=select.value;
-    points=summarize(rows,selected);
+    const unavailable=rows.filter(r=>r.case===selected && r.status==='unsupported');
+    points=summarize(selected?rows.filter(r=>r.case===selected && r.status!=='unsupported'):composite,selected);
+    svg.closest('figure').hidden=!points.length;
     const head=section.querySelector('thead');
     const body=section.querySelector('tbody');
     head.replaceChildren();body.replaceChildren();
@@ -121,12 +134,18 @@ export function mount(section,rows){
       for(const value of [format(p.x),format(p.p50),format(p.y),format(p.spread)+'%',format(p.cpu)+'%',format(p.pss)])
         tr.insertCell().textContent=value;
     }
+    for(const row of unavailable){
+      const tr=body.insertRow();
+      tr.insertCell().textContent=names[row.db];
+      const message=tr.insertCell();message.colSpan=6;
+      message.textContent=say('不支持','Unsupported')+' · '+row.missing;
+    }
     plot(svg,points,selected,say);
   }
   section.renderMetrics=translate=>{
     say=translate;
     const current=select.value;
-    select.replaceChildren(new Option(say('综合前沿 · 全部 19 项','Composite · All 19 scenarios'),''),
+    select.replaceChildren(new Option(say('综合前沿 · 共同支持 '+common.length+' 项','Composite · '+common.length+' shared scenarios'),''),
       ...cases.map(id=>new Option(workload(id,say),id)));
     select.value=current;
     draw();

@@ -1,6 +1,5 @@
 """Discover installed engines and preview the campaign. Only --run starts it."""
 import argparse
-import fcntl
 import json
 from pathlib import Path
 import shutil
@@ -76,7 +75,15 @@ def main():
     selection.add_argument('--services', type=Path, help='JSON mapping from service labels to presets or argv')
     selection.add_argument('--preset', nargs='+', choices=sorted(COMMANDS))
     parser.add_argument('--scope', choices=['auto','kv','full'], default='auto')
+    parser.add_argument('--incremental', action='store_true', help='verify and reuse compatible measurements')
+    parser.add_argument('--history', type=Path, help='local gh-pages checkout or resp/measurements directory')
+    parser.add_argument('--previous', type=Path, action='append', default=[], help='completed incremental run')
     args = parser.parse_args()
+    if args.incremental:
+        if args.publish or args.offline or args.scope=='kv':
+            parser.error('incremental requires full scope and timestamps; no direct public upload')
+    elif args.history or args.previous:
+        parser.error('history options require --incremental')
     if args.publish and (args.offline or not args.run):
         parser.error('--publish requires --run and online verification')
     services = None
@@ -90,6 +97,10 @@ def main():
     cfg['requested_scope'] = args.scope
     if not cfg['engines']:
         parser.error('no preset executables found in PATH; specify --services or --preset')
+    if args.incremental:
+        import incremental
+        incremental.execute(args,cfg,missing)
+        return
     cfg.update(timed.discover())
     try:
         cfg.update(timed.protocol(cfg))
@@ -108,6 +119,7 @@ def main():
         parser.error('missing executables in PATH: '+', '.join(missing))
     root = args.run.resolve()
     with open('/tmp/nazo-resp-benchmark.lock', 'a') as lock:
+        import fcntl
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         root.mkdir(parents=True)
         try:

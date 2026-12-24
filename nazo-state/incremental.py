@@ -1,0 +1,255 @@
+"""Linux runner for a signed, per-service incremental matrix. Preview never launches a server."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+import attest
+import audit
+import bench
+import distribution
+import extended
+import hardware
+import increments as inc
+import measurements
+import pages
+import two_hour as timed
+from measure import require, window
+from suite import digest
+
+
+def resources():
+    """Match the archived 16+32 logical CPU envelope without crossing SMT siblings."""
+    allowed=sorted(os.sched_getaffinity(0))
+    siblings={}
+    for i in allowed:
+        group=Path(f'/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list').read_text().strip()
+        siblings.setdefault(group,[]).append(i)
+    caps=[int(q)//int(p) for q,p in (v.split() for v in timed.quotas().values()) if q!='max']
+    budget=min([len(allowed),*caps])
+    groups=list(siblings.values())
+    def spread(gs):
+        return [g[j] for j in range(max(map(len,gs))) for g in gs if j<len(g)]
+    require(budget>=2 and len(groups)>=2,'need separate server and client cores')
+    target=min(16,budget//(3 if budget>=48 else 2))
+    split=max(i for i in range(1,len(groups)) if sum(map(len,groups[:i]))<=target or i==1)
+    server=spread(groups[:split])[:target]
+    client=spread(groups[split:])[:min(32,budget-len(server))]
+    require(len(client)>=len(server),'insufficient client resources')
+    return dict(server_cpus=server,client_cpus=client)
+
+
+def make_plan(cfg,env,driver):
+    engines={}
+    for name,engine in cfg['engines'].items():
+        argv=engine['argv']
+        checksum=digest(argv[0])
+        engine['sha256']=checksum
+        engines[name]=dict(project=engine['project'],sha256=checksum,
+                           launch_sha256=inc.fingerprint(argv[1:]),version='sha256-'+checksum[:12])
+    return dict(engines=engines,environment=env,driver=driver,client_sha256=digest(cfg['client']),
+                contract='memory',rounds=inc.ROUNDS,seed=2026,warmup=1,settle=.1,unsupported={},
+                cases=inc.cases(env['server'],env['client']))
+
+
+def compile_client(folder):
+    executable=folder/'cycle-client'
+    subprocess.run(['rustc','--edition=2021','-O',str(extended.RUST),'-o',str(executable)],check=True)
+    return executable,dict(source=digest(extended.RUST),binary=digest(executable))
+
+
+def verify_runtime(cfg,plan):
+    require(resources()==dict(server_cpus=cfg['server_cpus'],client_cpus=cfg['client_cpus'])
+            and bench.host(cfg['client_cpus']+cfg['server_cpus'])==cfg['host'],'machine changed')
+    current=hardware.collect(cfg)
+    current['before']=hardware.snapshot()
+    require(inc.environment(current)==plan['environment'],'resource settings changed')
+    require(digest(cfg['client'])==plan['client_sha256'] and
+            digest(cfg['cycle_client'])==plan['driver']['binary'],'client changed')
+    require(all(digest(e['argv'][0])==plan['engines'][n]['sha256'] for n,e in cfg['engines'].items()),
+            'server binary changed')
+
+
+def probe(cfg,plan,root):
+    # A single protocol cycle in a disposable instance, never a throughput sample.
+    for case in plan['cases']:
+        c=case['name']
+        if case['family']!='extended':
+            continue
+        for name in plan['pending'].get(c,[]):
+            folder=root/'probes'/name/c
+            folder.mkdir(parents=True)
+            missing=window(dict(cfg,probe_only=True),cfg['engines'][name],case,folder)
+            if missing:
+                plan['unsupported'].setdefault(c,{})[name]=missing
+
+
+def signed(file,private):
+    require(attest.sign(file,private,True)=='verified','timestamp failed: '+file.name)
+
+
+def run(cfg,plan,root):
+    raw=root/'raw'
+    raw.mkdir()
+    proof=root/'increment'
+    proof.mkdir()
+    private=attest.keys(proof)
+    plan.update(signer_sha256=digest(proof/'signer.pem'),tool=bench.source())
+    for n,e in plan['engines'].items():
+        origin=distribution.identify(e['project'],cfg['engines'][n]['argv'][0],e['sha256'],True)
+        if origin:
+            e['origin']=origin
+            if e['version'].startswith('sha256-'):
+                e['version']=origin['version']
+    verify_runtime(cfg,plan)
+    probe(cfg,plan,root)
+    inc.validate(plan)
+    bench.write(proof/'plan.json',plan)
+    signed(proof/'plan.json',private)
+    started=time.time_ns()
+    proofs=[]
+    for ident,case,meta in inc.windows(plan):
+        folder=raw/ident
+        folder.mkdir()
+        engine=cfg['engines'][meta['arm']]
+        trial=dict(cfg,server_cpus=cfg['server_cpus'][:case['cores']])
+        row=dict(meta,started_ns=time.time_ns())
+        row.update(window(trial,engine,case,folder))
+        row['ended_ns']=time.time_ns()
+        bench.write(folder/'receipt.json',row)
+        measure,warm=[json.loads((folder/(phase+'.json')).read_bytes()) for phase in ('measure','warmup')]
+        item=audit.sanitize(row,measure,warm)
+        item['row']['control']=meta['control']
+        proofs.append(item)
+        print(ident,meta['arm'],case['name'],'control' if meta['control'] else 'ok',flush=True)
+    ended=time.time_ns()
+    verify_runtime(cfg,plan)
+    require(plan['tool']==bench.source() and digest(extended.RUST)==plan['driver']['source'],'tool changed')
+    bench.write(raw/'SHA256.json',bench.inventory(raw))
+    bench.write(proof/'observations.json',proofs)
+    manifest=dict(kind='resp-increment-v1',after=hardware.snapshot(),started_ns=started,ended_ns=ended,
+                  plan_sha256=digest(proof/'plan.json'),plan_time=digest(proof/'plan.tsr'),
+                  observations_sha256=digest(proof/'observations.json'),raw_sha256=digest(raw/'SHA256.json'))
+    inc.summarize(plan,proofs,manifest,'preview')
+    bench.write(proof/'COMPLETE.json',manifest)
+    signed(proof/'COMPLETE.json',private)
+    return proof
+
+
+def find_site(path,folder):
+    if path:
+        src=path.resolve()
+        if src.name=='measurements':
+            src=src.parent.parent
+    else:
+        src=folder/'pages'
+        subprocess.run(['git','clone','--quiet','--depth=1','--branch','gh-pages','--single-branch',
+                        'https://github.com/nazozero/benchmarks.git',str(src)],check=True)
+    require((src/'resp/measurements').is_dir(),'need the gh-pages evidence checkout')
+    return src
+
+
+def sources(folder):
+    root=folder/'increments'
+    if (root/'index.json').exists():
+        for h in json.loads((root/'index.json').read_bytes()):
+            require(len(h)==64 and all(x in '0123456789abcdef' for x in h),'invalid increment reference')
+            require(digest(root/h/'COMPLETE.json')==h,'unbound batch')
+            yield root/h
+
+
+def assemble(site,root,inputs,plan):
+    """Only copy whitelisted evidence into a new site. Never modify an input checkout."""
+    stage=root/'stage'
+    stage.mkdir()
+    for file in [*pages.ARCHIVE,*pages.STATIC]:
+        dst=stage/file
+        dst.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(site/file,dst)
+    src=site/'resp/measurements'
+    dst=stage/'resp/measurements'
+    for b in measurements.BATCHES:
+        shutil.copytree(src/b,dst/b)
+    refs=[]
+    for batch in inputs:
+        checksum=digest(batch/'COMPLETE.json')
+        if checksum in refs:
+            continue
+        refs.append(checksum)
+        directory=dst/'increments'/checksum
+        directory.mkdir(parents=True)
+        for file in inc.PROOFS:
+            shutil.copyfile(batch/file,directory/file)
+    if refs:
+        bench.write(dst/'increments/index.json',refs)
+        bench.write(dst/'increments/active.json',{n:inc.cohort(plan,n) for n in plan['engines']})
+    pages.build(stage,root/'site')
+
+
+def execute(args,cfg,missing):
+    require(not missing,'missing executables: '+', '.join(missing))
+    with tempfile.TemporaryDirectory() as temp:
+        temp=Path(temp)
+        site=find_site(args.history,temp)
+        archive=site/'resp/measurements'
+        records=inc.history(archive)
+        inputs=list(sources(archive))
+        previous=list(args.previous)
+        latest=(args.run.resolve().parent if args.run else Path.cwd())/'.resp-last-verified'
+        if not previous and latest.is_file():
+            prior=latest.read_text(encoding='utf8').strip()
+            if prior and Path(prior).is_dir():
+                previous.append(Path(prior))
+        for directory in previous:
+            require((directory/'site/resp/measurements/increments/index.json').is_file(),'missing previous evidence')
+            require(not (directory/'INCOMPLETE').exists(),'incomplete prior run')
+            inputs.extend(sources(directory/'site/resp/measurements'))
+        inputs=list({digest(p/'COMPLETE.json'):p for p in inputs}.values())
+        by_source={h:records.copy() for h in measurements.BATCHES.values()}
+        for folder in inputs:
+            inc.ingest(folder,records,by_source)
+        cfg.update(resources(),warmup=1,settle=.1)
+        cfg['host']=bench.host(cfg['server_cpus']+cfg['client_cpus'])
+        executable,driver=compile_client(temp)
+        cfg['cycle_client']=str(executable)
+        machine=hardware.collect(cfg)
+        machine['before']=hardware.snapshot()
+        plan=make_plan(cfg,inc.environment(machine),driver)
+        plan['machine']=machine
+        plan['reuse'],plan['pending']=inc.select(plan,records)
+        for case in plan['cases']:
+            for n in plan['reuse'].get(case['name'],{}):
+                plan['engines'][n]['version']=records[inc.key(plan,n,case)]['version']
+        inc.validate(plan)
+        summary={n:dict(reused=sum(n in v for v in plan['reuse'].values()),
+                        pending=[c for c,v in plan['pending'].items() if n in v])
+                 for n in plan['engines']}
+        print(json.dumps(dict(services=summary,windows=sum(1 for _ in inc.windows(plan)),
+                              environment=plan['environment']),indent=2),flush=True)
+        if not args.run:
+            return
+        root=args.run.resolve()
+        with open('/tmp/nazo-resp-benchmark.lock','a') as lock:
+            import fcntl
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            root.mkdir(parents=True)
+            marker=root/'INCOMPLETE'
+            marker.touch()
+            bench.write(root/'selection.json',summary)
+            if plan['pending']:
+                proof=run(cfg,plan,root)
+                inputs.append(proof)
+            assemble(site,root,inputs,plan)
+            output=json.loads((root/'site/resp/measurements/summary.json').read_bytes())
+            displayed={(row['db'],row['case']):row.get('source') for row in output}
+            for c,saved in plan['reuse'].items():
+                require(all(displayed.get((n,c))==ref for n,ref in saved.items()),'stale result selection')
+            marker.unlink()
+            if inputs:
+                pointer=root/'latest.tmp'
+                pointer.write_text(str(root),encoding='utf8')
+                pointer.replace(latest)
+            print('Verified local report:',root/'site/resp/index.html')

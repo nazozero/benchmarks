@@ -72,6 +72,9 @@ def build(src, out):
             replace(out/'index.html','href="resp/#methods"><span data-en="Explore methods">了解测试方法',
                     'href="resp/"><span data-en="Open results">查看实测结果')
         block = ''
+        if (measured/'increments').exists():
+            import increments
+            block = increments.describe(out)
         for batch, proof, services in evidence:
             block += ('<article class="seal"><h3>'+services+' · RFC 3161</h3><p>'+proof['plan_utc']+
                       ' → '+proof['result_utc']+'</p><code>'+proof['completion_sha256']+'</code>'

@@ -2,6 +2,9 @@
 # Strict eight-service campaign. This does not install or replace software.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
+if [[ ${1:-} == --incremental ]]; then
+    exec python3 -B "$here/auto.py" --preset nazo redis valkey kevy kividb dragonfly keydb garnet --scope full "$@"
+fi
 publish=()
 if [[ ${1:-} == --publish ]]; then publish=(--publish); shift; fi
 out=${1:-"$PWD/resp-$(date -u +%Y%m%dT%H%M%SZ)"}

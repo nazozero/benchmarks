@@ -1,0 +1,328 @@
+"""Reusable cells are complete 12-round observations, never individual fast samples."""
+import hashlib
+import json
+import math
+import re
+from statistics import median, quantiles
+
+import attest
+import extended
+import measurements
+import two_hour as timed
+from measure import require
+from report import observation
+from suite import canonical, digest, order
+
+ROUNDS = 12
+PROOFS = ('plan.json','plan.sig','plan.tsr','signer.pem','observations.json',
+          'COMPLETE.json','COMPLETE.sig','COMPLETE.tsr','tsa.crt','tsa.pem')
+
+
+def fingerprint(obj):
+    return hashlib.sha256(canonical(obj)).hexdigest()
+
+
+def environment(machine):
+    # Guest-reported available memory differs slightly between otherwise identical boots.
+    env = {k:machine[k] for k in ('arch','cpu','kernel','logical','physical','packages',
+                                   'quota','limit','server','client','allowed','effective')}
+    return dict(env,swap=machine['before']['memory']['SwapTotal'],ram_mib=round(machine['ram']/2**20),filesystem=machine['storage']['filesystem'],
+                details=machine['details'])
+
+
+def cases(server, client):
+    threads = max(t for t in (1,2,4,8,16,32) if t<=len(client))
+    base = timed.workloads(dict(server_cpus=server,client_cpus=client))
+    for case in base:
+        if '-c64-' in case['name']:
+            case['name']=case['name'].replace('-c64-', '-c128-')
+            case['threads']=threads
+            case['args'][1],case['args'][3]=str(threads),str(128//threads)
+    return base + extended.workloads(len(server),128)
+
+
+def key(plan, name, case):
+    e=plan['engines'][name]
+    client = (plan['driver'] if case['family']=='extended' else plan['client_sha256'])
+    return fingerprint([name,e['sha256'],e['launch_sha256'],e.get('project'),plan['environment'],
+                        plan['contract'],plan['seed'],plan['rounds'],plan['warmup'],plan['settle'],
+                        client,case])
+
+
+def history(folder):
+    records={}
+    for batch,checksum in measurements.BATCHES.items():
+        base=folder/batch
+        plan,_,rows=measurements.verify(base)
+        machine=json.loads((base/'report/observations.json').read_bytes())['machine']
+        plan['environment']=environment(machine)
+        definitions={c['name']:c for c in plan['cases']}
+        for row in rows:
+            identity=key(plan,row['db'],definitions[row['case']])
+            require(identity not in records,'duplicate historical cell')
+            records[identity]=dict(row,source=checksum,status='measured')
+    return records
+
+
+def select(plan, records):
+    reuse, pending = {}, {}
+    for case in plan['cases']:
+        c=case['name']
+        for n in sorted(plan['engines']):
+            prior=records.get(key(plan,n,case))
+            if prior and prior['status']=='measured':
+                reuse.setdefault(c,{})[n]=prior['source']
+            else:
+                pending.setdefault(c,[]).append(n)
+    return reuse,pending
+
+
+def schedule(pending,unsupported,seed):
+    """Balance blocks of up to four services. Alternate block order between rounds."""
+    schedules={}
+    for c,names in pending.items():
+        active=[n for n in names if n not in unsupported.get(c,{})]
+        blocks=[]
+        for i in range(0,len(active),4):
+            group=active[i:i+4]
+            # Even-sized Williams designs divide 12 for two, four and six arms.
+            labels=group+['AA']+(['AA2'] if len(group)%2==0 else [])
+            square=order(labels,ROUNDS,[seed,c,i])
+            blocks.append([[(group[0] if n=='AA' else group[1] if n=='AA2' else n,
+                             n in ('AA','AA2')) for n in row] for row in square])
+        if blocks:
+            schedules[c]=[sum((b[r] for b in (blocks if r%2==0 else blocks[::-1])),[])
+                          for r in range(ROUNDS)]
+    return schedules
+
+
+def windows(plan):
+    by_case={c['name']:c for c in plan['cases']}
+    groups=schedule(plan['pending'],plan['unsupported'],plan['seed'])
+    for r in range(ROUNDS):
+        for j,(c,case) in enumerate(by_case.items()):
+            if c not in groups:
+                continue
+            for k,(name,control) in enumerate(groups[c][r]):
+                yield f'{r+1:03}-{j:03}-{k:02}',case,dict(arm=name,case=c,round=r+1,position=k+1,control=control)
+
+
+def validate(plan):
+    env=plan['environment']
+    require(environment(plan['machine'])==env,'inconsistent machine evidence')
+    require(plan['contract']=='memory' and plan['warmup']==1 and plan['settle']==.1 and
+            plan['rounds']==ROUNDS and plan['seed']==2026 and plan['cases']==cases(env['server'],env['client']),
+            'noncanonical matrix')
+    require(env['server'] and env['client'] and len(set(env['server']+env['client']))==
+            len(env['server'])+len(env['client']), 'overlapping CPUs')
+    names=set(plan['engines'])
+    for engine in plan['engines'].values():
+        require(all(re.fullmatch('[a-f0-9]{64}',engine[k]) for k in ('sha256','launch_sha256')),
+                'invalid build fingerprint')
+        if engine.get('origin'):
+            require(engine['origin']['sha256']==engine['sha256'],'wrong artifact')
+    require(names and len(names)==len({e['sha256'] for e in plan['engines'].values()}) and
+            all(n.isascii() and n.isidentifier() and n not in ('AA','AA2') for n in names),
+            'duplicate or invalid engines')
+    definitions={c['name']:c for c in plan['cases']}
+    require(set(plan['pending'])|set(plan['reuse'])==set(definitions),'missing scenario')
+    for c in definitions:
+        prior=set(plan['reuse'].get(c,{}))
+        require(prior<=names and plan['pending'].get(c,[])==sorted(names-prior),'incomplete schedule')
+    for c,missing in plan['unsupported'].items():
+        require(c in plan['pending'] and definitions[c]['family']=='extended' and
+                set(missing)<=set(plan['pending'][c]),'invalid unsupported record')
+        commands={cmd[0] for cmd,_ in extended.probe_steps(definitions[c]['op'])}
+        require(all(cmd in commands for cmd in missing.values()),'unknown unsupported command')
+
+
+def summarize(plan, proofs, manifest, source):
+    validate(plan)
+    groups={}
+    last=manifest['started_ns']
+    for (_,case,meta),proof in zip(windows(plan),proofs,strict=True):
+        row=proof['row']
+        require(last<=row['started_ns']<=row['ended_ns']<=manifest['ended_ns'],'wrong window order')
+        last=row['ended_ns']
+        n=meta['arm']
+        result=observation(row,meta,case,plan['engines'][n],proof['measure'],proof['warmup'])
+        for field in ('evicted_keys','rdb_saves'):
+            require(row['runtime_before'].get(field)==row['runtime_after'].get(field),'eviction or snapshot')
+        require(result['wall']>0 and result['busiest_pct'] is not None,'missing timing or CPU evidence')
+        if meta['control']:
+            continue
+        result['server_pct']=100*row['cpu_ns']/1e9/row['wall']/case['cores']
+        groups.setdefault((n,case['name']),[]).append(result)
+    cells={}
+    for case in plan['cases']:
+        c=case['name']
+        for n in plan['pending'].get(c,[]):
+            engine=plan['engines'][n]
+            row=dict(db=n,case=c,cores=case['cores'],version=engine['version'],source=source)
+            missing=plan['unsupported'].get(c,{}).get(n)
+            if missing:
+                row.update(status='unsupported',missing=missing)
+            else:
+                results=groups[n,c]
+                require([x['round'] for x in results]==list(range(1,ROUNDS+1)), 'missing observations')
+                for k in ('ops_s','p50_us','p99_us','p999_us','cpu_us','Pss','server_pct'):
+                    row[k]=median(v[k] for v in results)
+                    require(math.isfinite(row[k]) and row[k]>0,'invalid metric')
+                q=quantiles([v['ops_s'] for v in results],method='inclusive')
+                row['config']=' / '.join(sorted({v['config'] for v in results}))
+                row.update(status='measured',iqr_pct=100*(q[2]-q[0])/q[1],
+                           busy=max(v['busiest_pct'] for v in results),
+                           client_avg=None if case['family']=='extended' else median(v['client_pct'] for v in results))
+            cells[key(plan,n,case)]=row
+    return cells
+
+
+def verify_batch(folder):
+    require(not (folder/'INCOMPLETE').exists(),'incomplete increment')
+    m=json.loads((folder/'COMPLETE.json').read_bytes())
+    plan=json.loads((folder/'plan.json').read_bytes())
+    require(m['kind']=='resp-increment-v1' and digest(folder/'plan.json')==m['plan_sha256']
+            and digest(folder/'observations.json')==m['observations_sha256']
+            and digest(folder/'signer.pem')==plan['signer_sha256']
+            and digest(folder/'plan.tsr')==m['plan_time'], 'increment changed')
+    for name in ('plan.json','COMPLETE.json'):
+        attest.verify_local(folder/name)
+    start=attest.verify_time(folder/'plan.json')
+    end=attest.verify_time(folder/'COMPLETE.json')
+    require(start<=end and int(start)*10**9<=m['started_ns']<=m['ended_ns']<(int(end)+1)*10**9,
+            'invalid timestamp interval')
+    rows=summarize(plan,json.loads((folder/'observations.json').read_bytes()),m,digest(folder/'COMPLETE.json'))
+    return plan,rows
+
+
+def merge(plan,records):
+    validate(plan)
+    rows=[]
+    for name in sorted(plan['engines']):
+        for case in plan['cases']:
+            c=case['name']
+            row=records.get(key(plan,name,case))
+            require(row is not None and row['case']==c and row['db']==name,'missing or incompatible cell')
+            ref=plan['reuse'].get(c,{}).get(name)
+            require(ref is None or (row['source']==ref and row['status']=='measured'),'wrong reuse source')
+            rows.append(row)
+    return rows
+
+
+def cohort(plan,name):
+    return fingerprint([key(plan,name,c) for c in plan['cases']])
+
+
+def ingest(folder, records, by_source):
+    # Resolve each reused cell against its signed source, even if a later batch
+    # has measured the same key again.
+    plan,added=verify_batch(folder)
+    source=digest(folder/'COMPLETE.json')
+    require(source not in by_source,'duplicate increment')
+    selected=dict(added)
+    for case in plan['cases']:
+        for name,ref in plan['reuse'].get(case['name'],{}).items():
+            identity=key(plan,name,case)
+            row=by_source.get(ref,{}).get(identity)
+            require(row is not None,'missing reuse evidence')
+            selected[identity]=row
+    cells=merge(plan,selected)
+    by_source[source]=added
+    records.update(added)
+    return plan,cells
+
+
+def replay(src,dst):
+    """Rebuild metrics from signed measurements only. Never trust an input summary."""
+    import shutil
+    from incremental import sources
+    from bench import write
+    records=history(src)
+    by_source={h:records.copy() for h in measurements.BATCHES.values()}
+    active=json.loads((src/'increments/active.json').read_bytes())
+    latest={}
+    refs=[]
+    for folder in sources(src):
+        require(not folder.is_symlink() and not any(p.is_symlink() for p in folder.iterdir()),
+                'symlink in increment')
+        require(folder.name not in refs,'duplicate increment')
+        target=dst/'increments'/folder.name
+        target.mkdir(parents=True)
+        for f in PROOFS:
+            shutil.copyfile(folder/f,target/f)
+        require(digest(target/'COMPLETE.json')==folder.name,'unbound increment')
+        plan,cells=ingest(target,records,by_source)
+        for name in plan['engines']:
+            if active.get(name)==cohort(plan,name):
+                latest[name]=(plan,[r for r in cells if r['db']==name])
+        refs.append(folder.name)
+    require(latest and set(active)==set(latest),'missing active cohort')
+    write(dst/'increments/active.json',active)
+    write(dst/'increments/index.json',refs)
+    baseline=next(reversed(latest.values()))[0]
+    rows=[]
+    for name,(plan,cells) in sorted(latest.items()):
+        require(all(plan[k]==baseline[k] for k in ('environment','cases','client_sha256','driver')),
+                'incompatible incremental cohorts')
+        rows.extend(cells)
+    return rows
+
+
+def describe(out):
+    """Only show additional workloads after the signed extension has been replayed."""
+    from html import escape
+    from pages import replace
+    from incremental import sources
+    resp=out/'resp'
+    folder=resp/'measurements'
+    batches=list(sources(folder))
+    rows=json.loads((folder/'summary.json').read_bytes())
+    selected={r['source'] for r in rows}
+    count=len({r['case'] for r in rows})
+    services=len({r['db'] for r in rows})
+    n=sum(r['status']=='measured' for r in rows)*ROUNDS
+    evidence=''
+    for batch in batches:
+        plan=json.loads((batch/'plan.json').read_bytes())
+        if batch.name not in selected:
+            continue
+        evidence+=('<article class="seal"><h3>'+escape(' / '.join(plan['engines']))+
+                   ' · RFC 3161</h3><code>'+batch.name+'</code><details><summary data-en="Download evidence">'
+                   '下载核验材料</summary>'+''.join(f'<a download href="measurements/increments/{batch.name}/{f}">{f}</a> '
+                   for f in PROOFS)+'</details></article>')
+    env=next(json.loads((b/'plan.json').read_bytes())['environment'] for b in batches if b.name in selected)
+    header=escape(f"{env['cpu']} · {env['logical']} vCPU · {env['ram_mib']/1024:.1f} GiB RAM · Linux {env['kernel']}")
+    header+=escape(f" · {env['physical']} physical · {env['swap']/2**30:g} GiB swap · {env['filesystem']}")
+    result=resp/'results.html'
+    replace(result,'AMD EPYC 9K84 · 48 vCPU · 92.31 GiB RAM · Linux 6.12',header)
+    for old,new in [('8',services),('19',count),('2,736',f'{n:,}')]:
+        replace(result,'<strong>'+old+'</strong>',f'<strong>{new}</strong>')
+    replace(result,'Windows incl. controls','Measured windows')
+    replace(result,'窗口（含对照）','正式窗口（不含对照）')
+    replace(result,'Dragonfly reported a 72.6 GiB memory limit. ','')
+    replace(result,'Dragonfly 报告约 72.6 GiB 内存上限，','')
+    replace(resp/'index.html','使用同一个 memtier 客户端，逐个测量独立服务端的 RESP2 闭环请求。','按场景统一客户端、资源预算和测量参数，逐个测量 RESP2 闭环请求。')
+    replace(resp/'index.html','Measure RESP2 closed-loop requests against one server at a time with the same memtier client.',
+            'Each scenario uses the same client and resource budget across services.')
+    for old,new in [('8 servers',str(services)+' servers'),('八库实测',str(services)+' 库实测')]:
+        replace(out/'index.html',old,new)
+    replace(resp/'analysis.html','19 workload and vCPU combinations','shared workload and vCPU combinations')
+    replace(resp/'analysis.html','19 个负载与核数组合','所有共同支持的负载与核数组合')
+    methods=resp/'methods.html'
+    methods.write_text(f"""<section data-page="methods"><h2 data-en="Methods">测试方法</h2><p>{header}</p>
+<p data-en="Measurements from independent instances of the same specification.">采用同规格独立实例执行。</p>
+<p data-en="Server / client vCPU">服务端 / 客户端 vCPU</p>{len(env['server'])} / {len(env['client'])}
+<p data-en="Each case uses 12 rounds, 1 s warmup, 0.1 s settle and 2 s measurement. Controls are excluded.">
+每项 12 轮，预热 1 秒，间隔 0.1 秒，测量 2 秒。重复对照不进入中位数。</p>
+<p data-en="Base cases use memtier. Extended cases use 128 independent RESP2 connections, one outstanding request per connection, and validate each reply. Only scored commands count toward throughput and latency. Elapsed time includes maintenance commands.">
+基础场景使用 memtier。扩展场景使用 128 条独立 RESP2 连接，各连接同时仅有一个在途请求，逐条校验响应。辅助操作耗时计入总时间，不计入请求数和延迟分位数。</p>
+<p data-en="Only fully supported cases enter the composite. The source column in the CSV identifies the signed completion manifest.">
+综合前沿仅使用所有服务共同支持的场景。CSV 的 source 列对应证据页的完成清单摘要。</p></section>""",encoding='utf8')
+    extra='<h3 data-en="Additional workloads">新增场景</h3><div class="wrap"><table><thead><tr><th>RESP</th><th data-en="Cycle">执行顺序</th><th data-en="Scored">计入指标</th></tr></thead><tbody>'
+    for op in extended.OPS:
+        _,cycle,_=extended.script(op,0)
+        def label(step):
+            return ' '.join(str(v) if len(str(v))<24 else f'[{len(v)} B]' for v in step[0]).replace('bench-000','key')
+        extra+='<tr><th>'+op+'</th><td>'+escape(' → '.join(label(s) for s in cycle))+'</td><td>'+escape(' / '.join(s[0][0] for s in cycle if s[2]))+'</td></tr>'
+    replace(resp/'workloads.html','</section>', extra+'</tbody></table></div></section>')
+    return evidence

@@ -1,0 +1,238 @@
+"""No Redis, server process, client load or external timestamps required."""
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import audit
+import auto
+import bench
+import extended
+import incremental
+import increments as inc
+import measurements
+import pages
+from suite import digest,canonical
+
+
+def archived(folder):
+    plan=json.loads((folder/'A48/report/protocol.json').read_bytes())
+    machine=json.loads((folder/'A48/report/observations.json').read_bytes())['machine']
+    for b in measurements.BATCHES:
+        plan['engines'].update(json.loads((folder/b/'report/protocol.json').read_bytes())['engines'])
+    env=inc.environment(machine)
+    return dict(machine=machine,engines=plan['engines'],environment=env,client_sha256=plan['client_sha256'],
+                driver=dict(binary='b'*64,source=digest(extended.RUST)),cases=inc.cases(env['server'],env['client']),
+                contract='memory',warmup=1,settle=.1,rounds=12,seed=2026,unsupported={})
+
+
+def fake_proof(case,meta,i):
+    def phase(seconds):
+        return dict(count=len(case['commands'])*256,requests=len(case['cycle'])*256,clients=128,
+                    elapsed_ns=seconds*10**9,cycles=256,histogram=[[42,len(case['commands'])*256]])
+    measure=phase(2)
+    row=dict(**meta,started_ns=i*4*10**9,ended_ns=(i+1)*4*10**9,verified=case['keys'],
+             wall=2.01,cpu_ns=10**9,completed=measure['count'],
+             runtime_before={'threads':2},runtime_after={'threads':2},
+             config_before={},config_after={},samples=[[.4,{'Pss':2048}],[1,{'Pss':2048}]],
+             thread_samples=[[0,{'1':5}],[1500000000,{'1':70}]],hz=100)
+    proof=audit.sanitize(row,measure,phase(1))
+    proof['row']['control']=meta['control']
+    return proof
+
+
+class Matrix(unittest.TestCase):
+    def test_extended(self):
+        cases=extended.workloads(16,128)
+        self.assertEqual(len(set(c['name'] for c in cases)),21)
+        for case in cases:
+            op=case['op']
+            self.assertEqual(case['cores'],16)
+            self.assertNotIn('EVAL',case['commands'])
+            self.assertTrue(case['commands'])
+            self.assertNotEqual(extended.script(op,0)[1],extended.script(op,1)[1])
+            self.assertTrue(extended.script(op,0)[2])
+        self.assertEqual(cases[-1]['commands'],['LPUSH','RPOP'])
+        self.assertEqual(cases[-2]['commands'].count('ZINCRBY'),6)
+        self.assertEqual(cases[-2]['commands'].count('ZRANGE'),3)
+        self.assertEqual(cases[-2]['commands'].count('ZREVRANK'),1)
+
+    def test_histogram_and_cycles(self):
+        c=extended.workloads(16,128)[0]
+        raw=dict(count=1000,requests=2000,cycles=1000,elapsed_ns=2000000000,clients=128,
+                 histogram=[[2,500],[9,490],[99,10]])
+        r=extended.stats(raw,c,2)
+        self.assertEqual([r[k] for k in ('ops_s','p50_us','p99_us','p999_us')],[500,2,9,99])
+        for bad in [dict(count=0),dict(requests=1000),dict(clients=64),dict(histogram=[[9,999]]),
+                    dict(histogram=[[5,500],[1,500]]),dict(elapsed_ns=1)]:
+            with self.assertRaises(ValueError):
+                extended.stats(dict(raw,**bad),c,2)
+
+    def test_launch_identity(self):
+        cfg=dict(client=__file__,engines={'demo':dict(argv=[__file__,'{port}'],project=None)})
+        plan=incremental.make_plan(cfg,dict(server=[0],client=[1]),{})
+        self.assertEqual(cfg['engines']['demo']['sha256'],digest(__file__))
+        plan['pending']={c['name']:['demo'] for c in plan['cases']}
+        with tempfile.TemporaryDirectory() as folder, patch('incremental.window',return_value=None) as launch:
+            incremental.probe(cfg,plan,Path(folder))
+            self.assertEqual(launch.call_count,21)
+            self.assertEqual(launch.call_args.args[1]['sha256'],digest(__file__))
+
+    def test_probes(self):
+        from unittest.mock import MagicMock
+        for op in extended.OPS:
+            replies=[v.start if isinstance(v,range) else v for _,v in extended.probe_steps(op)]
+            with patch('extended.socket.create_connection',return_value=MagicMock()), patch('extended.read',side_effect=replies):
+                self.assertIsNone(extended.probe(0,op))
+        for reply in [0,extended.ReplyError('ERR unknown command GETDEL')]:
+            with patch('extended.socket.create_connection'), patch('extended.read',side_effect=lambda f,it=iter([extended.OK,reply]):next(it)):
+                if reply==0:
+                    with self.assertRaises(ValueError):
+                        extended.probe(0,'GETDEL')
+                else:
+                    self.assertEqual(extended.probe(0,'GETDEL'),'GETDEL')
+
+    def test_balanced(self):
+        for n in range(1,10):
+            names=list('abcdefghi'[:n])
+            rounds=inc.schedule({'case':names},{},2026)['case']
+            self.assertEqual(len(rounds),12)
+            for row in rounds:
+                self.assertEqual(sorted(k for k,aa in row if not aa),names)
+                self.assertTrue(any(aa for _,aa in row))
+
+    def test_unsupported_never_scored(self):
+        rows=inc.schedule({'x':['a','b']},{'x':{'a':'GETDEL'}},2026)
+        self.assertTrue(all(name=='b' for row in rows['x'] for name,_ in row))
+        self.assertEqual(inc.schedule({'x':['a']},{'x':{'a':'GETDEL'}},2026),{})
+
+
+@unittest.skipUnless(os.getenv('RESP_TEST_PAGES'),'set RESP_TEST_PAGES to an archived gh-pages checkout')
+class Replay(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.site=Path(os.environ['RESP_TEST_PAGES']).resolve()
+        cls.folder=cls.site/'resp/measurements'
+        cls.records=inc.history(cls.folder)
+
+    def setUp(self):
+        self.p=archived(self.folder)
+        self.p['reuse'],self.p['pending']=inc.select(self.p,self.records)
+
+    def test_original(self):
+        self.assertEqual(len(self.records),152)
+        self.assertEqual(len(self.p['cases']),40)
+        self.assertEqual(len(self.p['pending']),21)
+        self.assertEqual(sum(map(len,self.p['reuse'].values())),152)
+        for n,e in self.p['engines'].items():
+            self.assertEqual(e['launch_sha256'],inc.fingerprint(auto.COMMANDS[n][1]))
+        inc.validate(self.p)
+        self.assertEqual(sum(not x['control'] for _,_,x in inc.windows(self.p)),8*21*12)
+
+    def test_invalidations(self):
+        for k in ('sha256','launch_sha256'):
+            p=copy.deepcopy(self.p)
+            p['engines']['nazo'][k]='1'*64
+            reuse,pending=inc.select(p,self.records)
+            self.assertEqual(sum(map(len,reuse.values())),133)
+            self.assertEqual(sum('nazo' in rows for rows in pending.values()),40)
+            self.assertEqual(sum('redis' in rows for rows in pending.values()),21)
+        for field,value in [('client_sha256','other'),('environment',{}),('warmup',2)]:
+            self.assertFalse(inc.select(dict(self.p,**{field:value}),self.records)[0])
+        p=copy.deepcopy(self.p)
+        p['cases'][0]['seconds']=5
+        self.assertEqual(sum(map(len,inc.select(p,self.records)[0].values())),144)
+
+    def test_cohort_binding(self):
+        p=copy.deepcopy(self.p)
+        p['engines']['nazo']['sha256']='d'*64
+        self.assertNotEqual(inc.cohort(p,'nazo'),inc.cohort(self.p,'nazo'))
+        self.assertEqual(inc.cohort(p,'redis'),inc.cohort(self.p,'redis'))
+        p['driver']['binary']='c'*64
+        self.assertNotEqual(inc.cohort(p,'redis'),inc.cohort(self.p,'redis'))
+
+    def test_upgraded_service(self):
+        p=self.p
+        p['engines']['nazo'].update(sha256='d'*64,version='test-upgrade',origin=None)
+        p['reuse'],p['pending']=inc.select(p,self.records)
+        original=json.loads((self.folder/'N48/report/observations.json').read_bytes())['windows']
+        base={(x['row']['case'],x['row']['round']):x for x in original if x['row']['arm']=='nazo'}
+        proofs=[]
+        for i,(_,case,meta) in enumerate(inc.windows(p)):
+            if case['family']=='extended':
+                proof=fake_proof(case,meta,i)
+            else:
+                proof=copy.deepcopy(base[case['name'],meta['round']])
+                proof['row'].update(meta,started_ns=i*4*10**9,ended_ns=(i+1)*4*10**9)
+            proofs.append(proof)
+        m=dict(started_ns=0,ended_ns=len(proofs)*4*10**9)
+        fresh=inc.summarize(p,proofs,m,'test')
+        self.assertEqual(len(fresh),187)
+        merged=inc.merge(p,{**self.records,**fresh})
+        self.assertEqual(len(merged),320)
+        self.assertEqual({(x['version'],x['source']) for x in merged if x['db']=='nazo'},
+                         {('test-upgrade','test')})
+
+    def test_round_trip(self):
+        p=self.p
+        c=p['cases'][-1]['name']
+        p['unsupported']={c:{'redis':'RPOP'}}
+        proofs=[fake_proof(case,meta,i) for i,(_,case,meta) in enumerate(inc.windows(p))]
+        m=dict(started_ns=0,ended_ns=len(proofs)*4*10**9)
+        add=inc.summarize(p,proofs,m,'test')
+        records={**self.records,**add}
+        rows=inc.merge(p,records)
+        self.assertEqual(len(rows),320)
+        self.assertEqual(sum(r['status']=='unsupported' for r in rows),1)
+        self.assertEqual(inc.select(p,records)[1],{c:['redis']})
+        with self.assertRaises(ValueError):
+            inc.summarize(p,proofs[:-1],m,'test')
+        proofs[0]['measure']['histogram'][0][1]+=1
+        with self.assertRaises(ValueError):
+            inc.summarize(p,proofs,m,'test')
+        p['reuse'][p['cases'][0]['name']]['nazo']='bad'
+        with self.assertRaises(ValueError):
+            inc.merge(p,records)
+
+    def test_build_with_mock_tokens(self):
+        p=self.p
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            d=root/'proof'
+            d.mkdir()
+            for name in inc.PROOFS:
+                if name not in ('plan.json','observations.json','COMPLETE.json'):
+                    (d/name).write_bytes(b'offline test only')
+            p['signer_sha256']=digest(d/'signer.pem')
+            bench.write(d/'plan.json',p)
+            proofs=[fake_proof(case,meta,i) for i,(_,case,meta) in enumerate(inc.windows(p))]
+            bench.write(d/'observations.json',proofs)
+            bench.write(d/'COMPLETE.json',dict(kind='resp-increment-v1',plan_sha256=digest(d/'plan.json'),
+                observations_sha256=digest(d/'observations.json'),plan_time=digest(d/'plan.tsr'),
+                started_ns=0,ended_ns=len(proofs)*4*10**9))
+            import attest
+            orig,token=attest.verify_local,attest.verify_time
+            def fake(f,*args,**kwargs):
+                if (f.parent/'signer.pem').read_bytes()==b'offline test only':
+                    return 0 if f.name=='plan.json' else len(proofs)*4
+                return token(f,*args,**kwargs)
+            def verify(f):
+                if (f.parent/'signer.pem').read_bytes()!=b'offline test only':
+                    orig(f)
+            with patch('attest.verify_time',fake),patch('attest.verify_local',verify):
+                incremental.assemble(self.site,root,[d],p)
+                folder=root/'site/resp/measurements'
+                rows=json.loads((folder/'summary.json').read_bytes())
+                self.assertEqual(len(rows),320)
+                self.assertEqual(sum(x['source'] in measurements.BATCHES.values() for x in rows),152)
+                self.assertIn('40', (root/'site/resp/results.html').read_text(encoding='utf8'))
+                self.assertFalse(inc.select(p,{**self.records,**inc.verify_batch(d)[1]})[1])
+                (d/'observations.json').write_bytes(b'[]')
+                with self.assertRaises(ValueError):
+                    inc.verify_batch(d)
+            with self.assertRaises(Exception):
+                inc.verify_batch(next(incremental.sources(folder)))

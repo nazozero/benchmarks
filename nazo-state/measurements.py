@@ -96,8 +96,11 @@ def build(src, dst):
         rows.extend(summary)
         evidence.append((batch, checked, escape(' / '.join('nazo-state' if n == 'nazo' else n for n in sorted(plan['engines'])))))
     require(len(rows) == 152 and len({r['db'] for r in rows}) == 8, 'incomplete services')
+    if (src/'increments').exists():
+        import increments
+        rows = increments.replay(src,dst)
     with (dst/'eight48.csv').open('w', newline='', encoding='utf8') as stream:
-        writer = csv.DictWriter(stream, fieldnames=rows[0])
+        writer = csv.DictWriter(stream, fieldnames=list(dict.fromkeys(k for row in rows for k in row)))
         writer.writeheader()
         writer.writerows(rows)
     (dst/'summary.json').write_bytes(json.dumps(rows, separators=(',', ':'), allow_nan=False).encode())

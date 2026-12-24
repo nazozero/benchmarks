@@ -3,7 +3,34 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: archive
+          persist-credentials: false
+      - name: Ensure upstream fixture parser is available
+        run: /usr/bin/python3 -c 'import yaml' || (sudo apt-get update -qq && sudo apt-get install -y python3-yaml)
+      - name: Verify archived signatures, offline campaigns and report rendering
+        working-directory: nazo-state
+        env:
+          RESP_TEST_PAGES: ../archive
+        run: |
+          test ! -x "$(command -v memtier_benchmark || true)"
+          /usr/bin/python3 -B -m unittest -v
+          rustc --edition=2021 --test cycle.rs -o /tmp/cycle-test
+          /tmp/cycle-test
+          rustc --edition=2021 -O cycle.rs -o /tmp/cycle-client
+          node --input-type=module --check < measurements.js
+          /usr/bin/python3 -B pages.py ../archive /tmp/verified-site
   smoke:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[offline-only]')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

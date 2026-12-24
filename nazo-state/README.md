@@ -2,11 +2,37 @@
 
 [独立正确性测试与发布前检查](correctness/README.md)覆盖嵌入式和 RESP，包含 Stream、Pub/Sub、阻塞命令及覆盖缺口报告。
 
-这套工具比较同一台 Linux 主机上、同一资源预算和确认语义下的 **RESP2 闭环请求**。所有服务使用同一个 [memtier_benchmark](https://github.com/redis/memtier_benchmark/tree/609d7a188b806ff00ac3472c7f8f486e74c72d00) 二进制。没有按数据库名称切换负载的分支。
+这套工具比较同一台 Linux 主机上、同一资源预算和确认语义下的 **RESP2 闭环请求**。基础场景中所有服务使用同一个 [memtier_benchmark](https://github.com/redis/memtier_benchmark/tree/609d7a188b806ff00ac3472c7f8f486e74c72d00) 二进制。没有按数据库名称切换负载的分支。
 
 [嵌入式与恢复验收](acceptance/) 单独运行。借用读取、事务、故障恢复、开放到达和 TCP 吞吐不混排。此仓库没有导入历史胜率。
 
-## 完整八库一键执行
+## 增量矩阵（原 19 项和新增 21 项）
+
+沿用下方 Linux 依赖，另需 rustc 1.70+ 和可执行的临时目录。新客户端只依赖 Rust 标准库。在本目录运行，省略 `--run` 只核验和预览，不启动服务。
+
+```bash
+bash run-eight.sh --incremental
+bash run-eight.sh --incremental --run ./runs/batch-01
+```
+
+默认拉取 gh-pages 的归档，重验 A48、B48、N48 和后续增量的签名、时间戳与逐轮数据。同一输出父目录下，执行时还会读取 `.resp-last-verified` 指向的上一次成功报告。可用 `--history /path/to/gh-pages` 指定归档，用可重复的 `--previous /path/to/completed-run` 替代本地自动发现。其他服务可用 `python3 -B auto.py --incremental --services services.json`。仅在 Linux 正式运行时为新批次申请 FreeTSA 时间戳。增量模式不自动上传，不受旧模式两小时上限约束。
+
+复用单位为一个服务的一个完整场景。服务二进制 SHA-256、项目、启动参数、CPU 分配、内核、内存与交换空间、客户端指纹、场景定义和轮次等必须匹配。更换 nazo-state 二进制会使该库的旧成绩全部失效。重编译 memtier 或换用不同环境也可能导致基础场景重测，请查看预览的 reused 和 pending。48 vCPU 同规格环境按 16 + 32 分配，较小机器按可用资源缩减，基础场景核数档位随之减少。
+
+| 新增负载 | 方法 |
+| --- | --- |
+| SET NX EX、GETDEL、MSET、DEL、EXPIRE | 64 B 值，条件写入或过期时间 120 秒，MSET 一次写 8 键 |
+| HSET、HMGET、HGETALL、HINCRBY | 128 字段，批读 8 字段，计数交替加减 |
+| LPUSH、RPOP、LRANGE | 保持 1,024 元素，范围读 32 项 |
+| SADD、SISMEMBER、SINTER | 每集合 1,024 个成员，交集 32 项 |
+| ZADD、ZINCRBY、ZRANGE、ZREVRANK | 1,024 个成员，范围读最高 32 项 |
+| 排行榜、队列 | ZINCRBY / ZRANGE 前十 / ZREVRANK 占 60% / 30% / 10%，LPUSH / RPOP 各 50% |
+
+新增场景在最大服务端档运行，128 条独立连接各用独立数据，P1，逐次核对 RESP2 回复。每轮独立启动，预热 1 秒，间隔 0.1 秒，测量 2 秒，共 12 轮，分组轮换并加入重复对照。补写、清理等辅助命令占用墙钟时间，只有目标请求进入吞吐计数和延迟分布。明确不支持的命令单列，响应错误或缺轮阻止完成。综合前沿对共同支持的场景等权计算，对照不计入。
+
+`selection.json` 记录复用数量和待测项，`raw/` 保留本次私有原始资料，`increment/` 保存签名证据。成功后用静态 HTTP 服务打开 `site/resp/`，CSV 的 source 对应可信证据页的清单摘要。存在 INCOMPLETE 时不能作为已完成批次复用。离线验证可运行 `RESP_TEST_PAGES=/path/to/gh-pages python3 -B -m unittest test_incremental`，只回放旧证据和临时模拟数据。
+
+## 原有八库一键执行（基础矩阵）
 
 在独占 Linux 服务器上准备 Python 3.11+、OpenSSL 3、Git、可用的 procfs / sysfs、cgroup CPU 统计和至少 4 个可用物理核心。将本文指定版本的 memtier_benchmark 和八个官方服务端可执行文件及其运行库装好，确保在 PATH 中可找到下列文件。脚本不会以 root 权限安装服务，也不会连接已有实例。
 
