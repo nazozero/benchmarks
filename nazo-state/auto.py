@@ -78,7 +78,10 @@ def main():
     parser.add_argument('--incremental', action='store_true', help='verify and reuse compatible measurements')
     parser.add_argument('--history', type=Path, help='local gh-pages checkout or resp/measurements directory')
     parser.add_argument('--previous', type=Path, action='append', default=[], help='completed incremental run')
+    parser.add_argument('--split',type=Path,help='preview and write two balanced --services files')
     args = parser.parse_args()
+    if args.split and (not args.incremental or args.run):
+        parser.error('--split requires an incremental preview')
     if args.incremental:
         if args.publish or args.offline or args.scope=='kv':
             parser.error('incremental requires full scope and timestamps; no direct public upload')

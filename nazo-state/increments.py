@@ -98,7 +98,10 @@ def select(plan, records):
     return reuse,pending
 
 
-def schedule(pending,unsupported,seed):
+SAMPLED='paired-aa-2-v1'
+
+
+def schedule(pending,unsupported,seed,policy=None):
     """Balance blocks of up to four services. Alternate block order between rounds."""
     schedules={}
     for c,names in pending.items():
@@ -106,6 +109,10 @@ def schedule(pending,unsupported,seed):
         blocks=[]
         for i in range(0,len(active),4):
             group=active[i:i+4]
+            if policy==SAMPLED:
+                square=order(group,ROUNDS,[seed,c,i])
+                blocks.append([[(name,False) for name in row] for row in square])
+                continue
             # Even-sized Williams designs divide 12 for two, four and six arms.
             labels=group+['AA']+(['AA2'] if len(group)%2==0 else [])
             square=order(labels,ROUNDS,[seed,c,i])
@@ -114,12 +121,19 @@ def schedule(pending,unsupported,seed):
         if blocks:
             schedules[c]=[sum((b[r] for b in (blocks if r%2==0 else blocks[::-1])),[])
                           for r in range(ROUNDS)]
+            if policy==SAMPLED:
+                # Keep the formal Williams rows intact. Sample each service once per half.
+                offset=int(fingerprint([seed,c])[:8],16)%6
+                for j,name in enumerate(active):
+                    r=(offset+j)%6
+                    schedules[c][r].append((name,True))
+                    schedules[c][r+6].insert(0,(name,True))
     return schedules
 
 
 def windows(plan):
     by_case={c['name']:c for c in plan['cases']}
-    groups=schedule(plan['pending'],plan['unsupported'],plan['seed'])
+    groups=schedule(plan['pending'],plan['unsupported'],plan['seed'],plan.get('controls'))
     for r in range(ROUNDS):
         for j,(c,case) in enumerate(by_case.items()):
             if c not in groups:
@@ -129,6 +143,7 @@ def windows(plan):
 
 
 def validate(plan):
+    require(plan.get('controls') in (None,SAMPLED),'unexpected controls')
     env=plan['environment']
     require(environment(plan['machine'])==env,'inconsistent machine evidence')
     require(plan['client_busy_limit_pct']==evidence.CLIENT_BUSY_LIMIT,'unexpected client threshold')
@@ -164,6 +179,7 @@ def validate(plan):
 def summarize(plan, proofs, manifest, source):
     validate(plan)
     groups={}
+    repeats={}
     last=manifest['started_ns']
     for (_,case,meta),proof in zip(windows(plan),proofs,strict=True):
         row=proof['row']
@@ -175,6 +191,7 @@ def summarize(plan, proofs, manifest, source):
             require(row['runtime_before'].get(field)==row['runtime_after'].get(field),'eviction or snapshot')
         require(result['wall']>0,'missing timing evidence')
         if meta['control']:
+            repeats.setdefault((n,case['name']),[]).append(result)
             continue
         groups.setdefault((n,case['name']),[]).append(result)
     cells={}
@@ -193,6 +210,17 @@ def summarize(plan, proofs, manifest, source):
                 for k in ('ops_s','p50_us','p99_us','p999_us','cpu_us','Pss','server_pct','cpu_cores'):
                     row[k]=median(v[k] for v in results)
                     require(math.isfinite(row[k]) and row[k]>0,'invalid metric')
+                if plan.get('controls')==SAMPLED:
+                    controls=repeats[n,c]
+                    require(len(controls)==2,'missing control')
+                    for metric in ('ops_s','p99_us'):
+                        gaps=[]
+                        for repeat in controls:
+                            a=results[repeat['round']-1][metric]
+                            b=repeat[metric]
+                            require(a>0 and b>0 and math.isfinite(a+b),'invalid control metric')
+                            gaps.append(200*abs(a-b)/(a+b))
+                        row['aa_'+metric+'_pct']=median(gaps)
                 q=quantiles([v['ops_s'] for v in results],method='inclusive')
                 row['config']=' / '.join(sorted({v['config'] for v in results}))
                 samples=[v['busiest_pct'] for v in results]
@@ -260,6 +288,15 @@ def ingest(folder, records, by_source):
     return plan,cells
 
 
+def compatible(plan,baseline):
+    require(all(plan[k]==baseline[k] for k in ('environment','cases','client_sha256','driver')),
+            'incompatible incremental cohorts')
+    if any(c['family']=='dataset' for c in plan['cases']):
+        a,b=plan['dataset'],baseline['dataset']
+        require(a['driver']==b['driver'] and a['facts']['l3']==b['facts']['l3'],
+                'incompatible dataset client or L3 topology')
+
+
 def replay(src,dst):
     """Rebuild metrics from signed measurements only. Never trust an input summary."""
     import shutil
@@ -290,8 +327,7 @@ def replay(src,dst):
     baseline=next(reversed(latest.values()))[0]
     rows=[]
     for name,(plan,cells) in sorted(latest.items()):
-        require(all(plan[k]==baseline[k] for k in ('environment','cases','client_sha256','driver')),
-                'incompatible incremental cohorts')
+        compatible(plan,baseline)
         rows.extend(cells)
     return rows
 
@@ -337,6 +373,17 @@ def describe(out):
     header=escape(f"{env['cpu']} · {env['logical']} vCPU · {env['ram_mib']/1024:.1f} GiB RAM · Linux {env['kernel']}")
     header+=escape(f" · {env['physical']} physical · {env['swap']/2**30:g} GiB swap · {env['filesystem']}")
     result=resp/'results.html'
+    sampled=[r for r in rows if 'aa_ops_s_pct' in r]
+    if sampled:
+        summary=[]
+        for name in sorted({r['db'] for r in sampled}):
+            subset=[r for r in sampled if r['db']==name]
+            values=[median(r['aa_'+k+'_pct'] for r in subset) for k in ('ops_s','p99_us')]
+            summary.append(f'<tr><th>{escape(name)}</th><td>{len(subset)}</td><td>{values[0]:.2f}%</td><td>{values[1]:.2f}%</td></tr>')
+        block="""<h3 data-en="Repeatability · A/A">重复测量偏差 · A/A</h3>
+<p data-en="Each service is repeated once per half for each sampled scenario. Shown are medians across scenarios of the two same-round symmetric percentage differences. Lower means more consistent. Repeats do not enter performance scores.">每项每库前后半程各复测一次。同轮两次测量之差的绝对值除以两者均值，先取两次对照的中位数，再取跨场景中位数。越低越稳定。复测不计入性能指标。</p>
+<div class="wrap"><table><thead><tr><th data-en="Server">服务</th><th data-en="Cases">场景数</th><th data-en="Throughput">吞吐量</th><th>P99</th></tr></thead><tbody>"""
+        replace(resp/'analysis.html','</section>',block+''.join(summary)+'</tbody></table></div></section>')
     replace(result,'AMD EPYC 9K84 · 48 vCPU · 92.31 GiB RAM · Linux 6.12',header)
     for old,new in [('8',services),('19',count),('2,736',f'{n:,}')]:
         replace(result,'<strong>'+old+'</strong>',f'<strong>{new}</strong>')

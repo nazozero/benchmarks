@@ -176,6 +176,50 @@ class Matrix(unittest.TestCase):
             self.assertNotIn('3',e['argv'])
         self.assertEqual(tuning.arguments(cfg['engines']['d'],4),cfg['engines']['d']['argv'])
 
+    @unittest.skipUnless(shutil.which('rustc'),'Rust compiler unavailable')
+    def test_setup_protocol(self):
+        import socket
+        import subprocess
+        import prepare
+        from measure import START
+        from correctness.wire import pack
+        rows=[(['SET','k','a'],b'OK')]*256+[
+            (['GET','k'],(b'a',b'b')),(['GET','counter'],None),
+            (['LRANGE','list',0,-1],[b'a']),(['SADD','s','m'],1)]
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
+            binary,_=incremental.compile_client(Path(tmp),prepare.RUST)
+            recipe=Path(tmp)/'fixture'
+            self.assertEqual(prepare.compile_rows(recipe,rows),260)
+            listener.bind(('127.0.0.1',0))
+            listener.listen()
+            listener.settimeout(5)
+            with subprocess.Popen([str(binary),str(listener.getsockname()[1]),str(recipe)],
+                                  stdout=subprocess.PIPE) as proc:
+                conn,_=listener.accept()
+                with conn,conn.makefile('rb') as stream:
+                    conn.settimeout(5)
+                    for group,replies in [(rows[:256],b'+OK\r\n'*256),
+                        (rows[256:],extended.wire(b'b')+extended.wire(str(START+7).encode())+
+                         extended.wire([b'a'])+b':1\r\n')]:
+                        expected=b''.join(pack(cmd) for cmd,_ in group)
+                        self.assertEqual(stream.read(len(expected)),expected)
+                        conn.sendall(replies)
+                self.assertEqual(json.loads(proc.communicate(timeout=5)[0]),[260,8])
+                self.assertEqual(proc.returncode,0)
+
+    def test_sampled_balance(self):
+        from collections import Counter
+        for n in range(1,10):
+            names=list('abcdefghi'[:n])
+            rounds=inc.schedule({'case':names},{},2026,inc.SAMPLED)['case']
+            for half in (rounds[:6],rounds[6:]):
+                self.assertEqual(sorted(k for row in half for k,aa in row if aa),names)
+            for row in rounds:
+                self.assertEqual(sorted(k for k,aa in row if not aa),names)
+            if n<=4:
+                for pos in zip(*[[k for k,aa in row if not aa] for row in rounds]):
+                    self.assertEqual(set(Counter(pos).values()),{12//n})
+
     def test_balanced(self):
         for n in range(1,10):
             names=list('abcdefghi'[:n])
@@ -337,8 +381,32 @@ class Replay(unittest.TestCase):
         with self.assertRaises(ValueError):
             inc.validate(p)
 
+    def test_split_compatibility(self):
+        p=self.include_pairs()
+        peer=copy.deepcopy(p)
+        peer['dataset']['facts']['remaining']=[2**35]
+        inc.compatible(peer,p)
+        peer['dataset']['driver']['binary']='d'*64
+        with self.assertRaises(ValueError):
+            inc.compatible(peer,p)
+        peer=copy.deepcopy(p)
+        peer['dataset']['facts']['l3'][0][0]='0-7'
+        with self.assertRaises(ValueError):
+            inc.compatible(peer,p)
+
+    def test_split(self):
+        p=self.include_pairs()
+        cfg=dict(server_cpus=p['environment']['server'],engines=p['engines'])
+        parts=incremental.split_services(cfg,p,self.records,['redis','valkey','keydb'],self.folder)
+        a,b=[set(names) for names,_ in parts]
+        self.assertFalse(a&b)
+        self.assertEqual(a|b,set(p['engines']))
+        self.assertEqual(len(a),4)
+        self.assertTrue(all(seconds>0 for _,seconds in parts))
+
     def test_build_with_mock_tokens(self):
         p=self.include_pairs()
+        p['controls']=inc.SAMPLED
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             d=root/'proof'
@@ -349,6 +417,10 @@ class Replay(unittest.TestCase):
             p['signer_sha256']=digest(d/'signer.pem')
             bench.write(d/'plan.json',p)
             proofs=[fake_proof(case,meta,i) for i,(_,case,meta) in enumerate(inc.windows(p))]
+            # Distinct repeat latency must not alter the formal median.
+            for item in proofs:
+                if item['row']['control']:
+                    item['measure']['histogram'][0][0]=84
             bench.write(d/'observations.json',proofs)
             bench.write(d/'COMPLETE.json',dict(kind='resp-increment-v1',plan_sha256=digest(d/'plan.json'),
                 observations_sha256=digest(d/'observations.json'),plan_time=digest(d/'plan.tsr'),
@@ -367,6 +439,12 @@ class Replay(unittest.TestCase):
                 folder=root/'site/resp/measurements'
                 rows=json.loads((folder/'summary.json').read_bytes())
                 self.assertEqual(len(rows),368)
+                self.assertIn('Repeatability',(root/'site/resp/analysis.html').read_text(encoding='utf8'))
+                self.assertEqual(sum(r.get('aa_ops_s_pct')==0 for r in rows),216)
+                for r in rows:
+                    if 'aa_p99_us_pct' in r:
+                        self.assertEqual(r['p99_us'],42)
+                        self.assertAlmostEqual(r['aa_p99_us_pct'],200/3)
                 self.assertIn('1024 MiB',(root/'site/resp/workloads.html').read_text(encoding='utf8'))
                 self.assertEqual(sum(x['source'] in measurements.BATCHES.values() for x in rows),152)
                 self.assertIn('46', (root/'site/resp/results.html').read_text(encoding='utf8'))

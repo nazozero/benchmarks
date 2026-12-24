@@ -28,6 +28,8 @@ jobs:
           /tmp/cycle-test
           rustc --edition=2021 --test dataset.rs -o /tmp/dataset-test
           /tmp/dataset-test
+          rustc --edition=2021 --test prepare.rs -o /tmp/prepare-test
+          /tmp/prepare-test
           rustc --edition=2021 -O cycle.rs -o /tmp/cycle-client
           node --input-type=module --check < measurements.js
           /usr/bin/python3 -B pages.py ../archive /tmp/verified-site

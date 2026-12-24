@@ -19,6 +19,7 @@ import hardware
 import increments as inc
 import measurements
 import pages
+import prepare
 import two_hour as timed
 import tuning
 from measure import require, window
@@ -54,13 +55,13 @@ def make_plan(cfg,env,driver):
         engine['sha256']=checksum
         engines[name]=dict(project=engine['project'],sha256=checksum,
                            launch_sha256=inc.fingerprint(argv[1:]),version='sha256-'+checksum[:12])
-    return dict(engines=engines,environment=env,driver=driver,client_sha256=digest(cfg['client']),
+    return dict(controls=inc.SAMPLED,engines=engines,environment=env,driver=driver,client_sha256=digest(cfg['client']),
                 contract='memory',client_busy_limit_pct=evidence.CLIENT_BUSY_LIMIT,rounds=inc.ROUNDS,seed=2026,warmup=1,settle=.1,unsupported={},
                 cases=inc.cases(env['server'],env['client']))
 
 
 def compile_client(folder, source=extended.RUST):
-    executable=folder/(source.stem+'-client')
+    executable=folder/(source.stem+'-client'+('.exe' if os.name=='nt' else ''))
     subprocess.run(['rustc','--edition=2021','-O',str(source),'-o',str(executable)],check=True)
     return executable,dict(source=digest(source),binary=digest(executable))
 
@@ -73,6 +74,9 @@ def verify_runtime(cfg,plan):
     require(inc.environment(current)==plan['environment'],'resource settings changed')
     require(digest(cfg['client'])==plan['client_sha256'] and
             digest(cfg['cycle_client'])==plan['driver']['binary'],'client changed')
+    if 'preparation' in plan:
+        require(digest(cfg['prep_client'])==plan['preparation']['binary'] and
+                digest(prepare.RUST)==plan['preparation']['source'],'preparation client changed')
     if 'dataset' in plan:
         info=plan['dataset']
         require(digest(cfg['dataset_client'])==info['driver']['binary'] and
@@ -229,6 +233,43 @@ def select(plan,records):
             for n in plan['engines']}
 
 
+def split_services(cfg,plan,records,calibrate,archive):
+    from itertools import combinations
+    from statistics import mean
+    # Estimate a full refresh for services whose thread settings are still unknown.
+    names=sorted(plan['engines'])
+    require(len(names)>=2,'two machines require at least two services')
+    samples={}
+    for batch in measurements.BATCHES:
+        for item in json.loads((archive/batch/'report/observations.json').read_bytes())['windows']:
+            r=item['row']
+            if r['arm'] not in ('AA','AA2'):
+                samples.setdefault(r['arm'],[]).append((r['ended_ns']-r['started_ns'])/1e9)
+    _,pending=inc.select(plan,records)
+    costs={}
+    for n in names:
+        base=mean(samples[n]) if n in samples else 4.7
+        trials=sum(len(list(tuning.schedule(tuning.kind(cfg['engines'][n]),k)))
+                   for k in timed.tiers(len(cfg['server_cpus']))) if n in calibrate else 0
+        costs[n]=base*trials
+        for c in plan['cases']:
+            if n in calibrate or n in pending.get(c['name'],[]):
+                # Planning allowance only. Each large window loads and verifies its own data.
+                extra=6*c['keys']/1048576 if c.get('tier')=='large' else 0
+                costs[n]+=(inc.ROUNDS+2)*(base+extra)
+    def score(group):
+        return abs(sum(costs[n] if n in group else -costs[n] for n in names))
+    if len(names)<=16:
+        left=set(min(combinations(names,len(names)//2),key=score))
+    else:
+        left=set()
+        right=set()
+        for n in sorted(names,key=costs.get,reverse=True):
+            min((left,right),key=lambda g:(sum(costs[k] for k in g),len(g))).add(n)
+    return [({n:e['project'] or e['argv'] for n,e in cfg['engines'].items() if n in group},
+             round(sum(costs[n] for n in group))) for group in (left,set(names)-left)]
+
+
 def execute(args,cfg,missing):
     require(not missing,'missing executables: '+', '.join(missing))
     with tempfile.TemporaryDirectory() as temp:
@@ -258,6 +299,8 @@ def execute(args,cfg,missing):
         machine['before']=hardware.snapshot()
         plan=make_plan(cfg,inc.environment(machine),driver)
         plan['machine']=machine
+        prep,plan['preparation']=compile_client(temp,prepare.RUST)
+        cfg.update(prep_client=str(prep),prep_cache={})
         facts=datasets.capture(machine)
         binary,identity=compile_client(temp,datasets.RUST)
         cfg['dataset_client']=str(binary)
@@ -266,6 +309,14 @@ def execute(args,cfg,missing):
         plan['cases'].extend(inc.dataset_cases(plan))
         print('Dataset sizing (bytes):', plan['dataset']['sizes'],file=sys.stderr)
         calibrate=restore_tuning(plan,cfg,previous_plans)
+        if args.split:
+            parts=split_services(cfg,plan,records,calibrate,archive)
+            args.split.mkdir(parents=True)
+            for i,(services,seconds) in enumerate(parts,1):
+                file=args.split/f'services-{i}.json'
+                bench.write(file,services)
+                print(file,sorted(services),'estimated window seconds',seconds)
+            return
         if not args.run:
             summary=select(plan,records)
             for n in calibrate:

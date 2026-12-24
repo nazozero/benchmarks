@@ -153,9 +153,10 @@ def records(case, preload, *, initial=False):
                 raise ValueError('unknown family')
 
 
-def verify(port, case, count=0, *, initial=False):
+def verify(port, case, count=0, *, initial=False, batch=None):
     query(port, [(['DBSIZE'], case['keys'])])
-    total = query(port, records(case, False, initial=initial))
+    rows=records(case, False, initial=initial)
+    total=batch('initial' if initial or not writes(case) else 'final',rows) if batch else query(port,rows)
     if writes(case) and not initial:
         require(0 < total <= count, 'no confirmed writes or impossible write count')
         return total
@@ -432,6 +433,12 @@ def window(plan, engine, case, out):
                     result_row.update(thread_samples=threads, hz=os.sysconf('SC_CLK_TCK'))
                 return result_row
 
+            def batch(phase,rows):
+                if 'prep_client' not in plan or dataset:
+                    return query(port,rows)
+                import prepare
+                return prepare.run(plan,port,case,folder,out,phase,rows)
+
             if custom:
                 if dataset:
                     import datasets
@@ -442,10 +449,19 @@ def window(plan, engine, case, out):
                     preload=datasets.transfer(plan,case,port,folder,out,'preload')
                     checks = [(['DBSIZE'],case['keys'])]
                 else:
-                    checks = extended.prepare(port,case,program)
-                query(port,checks)
+                    cache=plan.get('prep_cache',{})
+                    cycle_key=(case['name'],'cycle')
+                    if cycle_key in cache:
+                        import shutil
+                        source,checks=cache[cycle_key]
+                        batch('setup',())
+                        shutil.copyfile(source,program)
+                    else:
+                        checks=extended.prepare(case,program,batch)
+                        cache[cycle_key]=(program,checks)
+                batch('checks',checks)
                 run('warmup',[],plan['warmup'])
-                query(port,checks)
+                batch('checks',checks)
                 time.sleep(plan['settle'])
                 check_owner(server,port,plan['server_cpus'])
                 baseline = evidence.runtime(port,server.pid)
@@ -457,15 +473,15 @@ def window(plan, engine, case, out):
                     datasets.verify_changes(case,receipt['completed'],verified['changed'])
                     receipt.update(changed_keys=verified['changed'],bulk=dict(preload=preload,verify=verified))
                 else:
-                    query(port,checks)
+                    batch('checks',checks)
                 return dict(receipt,server=argv,verified=case['keys'],
                             config_before=before,config_after=evidence.settings(port),
                             runtime_before=baseline,runtime_after=evidence.runtime(port,server.pid))
             if case['preload']:
                 run('preload', case['preload'], 900)
             else:
-                query(port, records(case, True))
-            verify(port, case, initial=True)
+                batch('setup',records(case,True))
+            verify(port, case, initial=True,batch=batch)
             if case.get('expiring'):
                 query(port, [(['EXPIRE', f'memtier-{i}', 1], 1) for i in range(1, case['keys']+1)])
             if timed:
@@ -476,8 +492,8 @@ def window(plan, engine, case, out):
             warm_count = run('warmup', warm, plan['warmup'])['completed']
             if writes(case):
                 # Start timed writes from a known state, even after a successful warmup.
-                query(port, records(case, True))
-                verify(port, case, initial=True)
+                batch('setup',records(case,True))
+                verify(port, case, initial=True,batch=batch)
             time.sleep(plan['settle'])
             check_owner(server, port, plan['server_cpus'])
             receipt = run('measure', case['args'], case['seconds'])
@@ -485,7 +501,7 @@ def window(plan, engine, case, out):
             if 'ttl' in case:
                 receipt['expiry'] = verify_expiry(port, case, first_write)
             else:
-                changed = verify(port, case, warm_count + receipt['completed'])
+                changed = verify(port, case, warm_count + receipt['completed'],batch=batch)
                 if writes(case):
                     receipt['changed_keys'] = changed
             require(server.poll() is None, 'server died')

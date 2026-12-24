@@ -6,7 +6,7 @@ import re
 import socket
 
 from correctness.wire import Simple, ReplyError, pack, read
-from measure import query, require
+from measure import require
 from suite import canonical, digest
 
 OPS = ('SET-NX-EX GETDEL MSET HSET HMGET HGETALL HINCRBY LPUSH RPOP LRANGE '
@@ -187,9 +187,9 @@ def probe(port, op):
     return None
 
 
-def prepare(port, case, path):
+def prepare(case, path, batch):
     tasks = [script(case['op'],i) for i in range(case['threads'])]
-    query(port,(pair for setup,_,_ in tasks for pair in setup))
+    batch('setup',(pair for setup,_,_ in tasks for pair in setup))
     with path.open('w',encoding='ascii',newline='\n') as f:
         for _,cycle,_ in tasks:
             for cmd,value,score in cycle:
