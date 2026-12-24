@@ -335,7 +335,10 @@ def window(plan, engine, case, out):
         with socket.socket() as test:
             test.bind(('127.0.0.1', 0))
             port = test.getsockname()[1]
-        argv = [s.replace('{cores}', str(len(plan['server_cpus']))).replace('{port}', str(port)).replace('{dir}', temp) for s in engine['argv']]
+        import tuning
+        cores=len(plan['server_cpus'])
+        argv = [s.replace('{cores}', str(cores)).replace('{port}', str(port)).replace('{dir}', temp)
+                for s in tuning.arguments(engine,cores)]
         server = launch(argv, plan['server_cpus'], folder, log)
         try:
             for _ in range(600):
@@ -350,6 +353,12 @@ def window(plan, engine, case, out):
             require(digest(Path(f'/proc/{server.pid}/exe')) == engine['sha256'], 'wrong executable')
             query(port, [(['PING'], b'PONG'), (['DBSIZE'], 0)])
 
+            selected=tuning.setting(engine,cores)
+            reported=None
+            if selected is not None and tuning.kind(engine) in tuning.FLAGS:
+                key=tuning.FLAGS[tuning.kind(engine)][2:]
+                reported=evidence.thread_count(port,key)
+                require(reported is None or reported==selected,'server thread setting mismatch')
             if case is None:
                 from pilot import capabilities, semantics
                 caps = capabilities(port)
@@ -414,7 +423,7 @@ def window(plan, engine, case, out):
                 if phase != 'preload':
                     require(duration*.98 <= result['elapsed'] <= duration*1.1+.05, 'wrong test duration')
                 require(plan.get('profile') == 'smoke' or initial == throttled(), 'CPU throttled')
-                result_row = dict(cpu_ns=used, wall=wall, samples=samples, completed=result['count'])
+                result_row = dict(server_threads_selected=selected,server_threads_reported=reported,cpu_ns=used, wall=wall, samples=samples, completed=result['count'])
                 if timed:
                     result_row.update(thread_samples=threads, hz=os.sysconf('SC_CLK_TCK'))
                 return result_row

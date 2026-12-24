@@ -20,7 +20,7 @@ def protocol(plan, checksum):
     p = pick(plan, 'profile contract seed automatic server_cpus client_cpus requested_scope '
                    'client_origin client_sha256 signer_sha256 pilot min_coverage scope '
                    'cases schedule rounds selection budget warmup settle control control2 scope_reason')
-    p['engines'] = {name:pick(e,'project sha256 launch_sha256 version origin')
+    p['engines'] = {name:pick(e,'project sha256 launch_sha256 version origin custom_threads tuning')
                     for name,e in plan['engines'].items()}
     p['private_sha256'] = checksum
     p['rules'] = 2
@@ -52,7 +52,7 @@ def sanitize(row, raw, warm):
                 clean[k] = pick(stats[k],'Count Hits/sec')
         return {'ALL STATS':clean,'configuration':pick(data.get('configuration',{}),
                                                         'ratio key_pattern expiry_range')}
-    receipt = pick(row,'case round position arm verified completed cpu_ns wall samples hz expiry '
+    receipt = pick(row,'case round position arm verified completed cpu_ns wall samples hz expiry server_threads_selected server_threads_reported '
                        'config_before config_after runtime_before runtime_after changed_keys started_ns ended_ns')
     ids = {}
     times = row['thread_samples']

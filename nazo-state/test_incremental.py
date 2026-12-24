@@ -15,6 +15,7 @@ import extended
 import incremental
 import increments as inc
 import measurements
+import tuning
 import pages
 from suite import digest,canonical
 
@@ -96,6 +97,31 @@ class Matrix(unittest.TestCase):
                 else:
                     self.assertEqual(extended.probe(0,'GETDEL'),'GETDEL')
 
+    def test_thread_policy(self):
+        for kind in (*tuning.FLAGS,'custom'):
+            for n in (1,2,3,4,8,16):
+                options=tuning.candidates(kind,n)
+                self.assertTrue(all(1<=k<=n for k in options))
+                schedule=list(tuning.schedule(kind,n))
+                trials=[dict(workload=w,threads=k,ops_s=100) for w,k in schedule]
+                self.assertEqual(tuning.choose(kind,n,trials),min(options))
+                if schedule:
+                    with self.assertRaises(ValueError):
+                        tuning.choose(kind,n,trials[:-1])
+                    for r in trials:
+                        if r['threads']==max(options):
+                            r['ops_s']=400 if r['workload']=='get' else 10
+                    self.assertEqual(tuning.choose(kind,n,trials),min(options))
+        cfg,_=auto.config({'a':'redis','b':'valkey','c':'keydb','d':'kevy',
+                           'e':['demo','{port}','--workers={threads}']})
+        for name,expected in [('a',['--io-threads','3']),('b',['--io-threads','3']),
+                              ('c',['--server-threads','3']),('e',['--workers=3'])]:
+            e=cfg['engines'][name]
+            argv=tuning.arguments(dict(e,trial_threads=3),4)
+            self.assertEqual(argv[-len(expected):],expected)
+            self.assertNotIn('3',e['argv'])
+        self.assertEqual(tuning.arguments(cfg['engines']['d'],4),cfg['engines']['d']['argv'])
+
     def test_balanced(self):
         for n in range(1,10):
             names=list('abcdefghi'[:n])
@@ -147,6 +173,43 @@ class Replay(unittest.TestCase):
         p['cases'][0]['seconds']=5
         self.assertEqual(sum(map(len,inc.select(p,self.records)[0].values())),144)
 
+    def test_thread_reuse(self):
+        p=self.p
+        env=p['environment']
+        cfg,_=auto.config({n:n for n in p['engines']})
+        cfg.update(server_cpus=env['server'],client_cpus=env['client'])
+        def fake(plan,engine,case,path):
+            k=engine['trial_threads']
+            self.assertEqual(case['cores'],len(plan['server_cpus']))
+            bench.write(path/'measure.json',{'ALL STATS':{'Totals':{'Ops/sec':1000-abs(4-k)}}})
+            return {}
+        with tempfile.TemporaryDirectory() as tmp:
+            tuning.calibrate(cfg,p['engines'],Path(tmp),fake)
+        p['thread_policy']=tuning.POLICY
+        incremental.select(p,self.records)
+        for n in ('redis','valkey','keydb'):
+            self.assertTrue(all(n in p['reuse'][c['name']] for c in p['cases'] if c['cores']==1))
+            self.assertTrue(all(n in p['pending'][c['name']] for c in p['cases'] if c['cores']==16))
+        self.assertTrue(all('keydb' in p['reuse'][c['name']] for c in p['cases'] if c['cores']==4))
+        self.assertEqual(sum('garnet' in r for r in p['reuse'].values()),19)
+        fresh=archived(self.folder)
+        self.assertEqual(incremental.restore_tuning(fresh,cfg,[p]),[])
+        fresh=archived(self.folder)
+        fresh['engines']['redis']['sha256']='0'*64
+        self.assertEqual(incremental.restore_tuning(fresh,cfg,[p]),['redis'])
+        p['engines']['redis']['tuning']['tiers']['16']['selected']=1
+        with self.assertRaisesRegex(ValueError,'selection mismatch'):
+            inc.validate(p)
+
+    def test_cpu_request_time(self):
+        for row in self.records.values():
+            self.assertAlmostEqual(row['server_pct'],100*row['cpu_cores']/row['cores'])
+        for n in ('redis','valkey'):
+            row=next(r for r in self.records.values() if r['db']==n and
+                     r['case']=='cpu16-kv-get-64B-8192keys-c128-p16')
+            self.assertAlmostEqual(row['cpu_cores'],1,places=2)
+            self.assertAlmostEqual(row['server_pct'],6.26,places=2)
+
     def test_cohort_binding(self):
         p=copy.deepcopy(self.p)
         p['engines']['nazo']['sha256']='d'*64
@@ -185,6 +248,7 @@ class Replay(unittest.TestCase):
         m=dict(started_ns=0,ended_ns=len(proofs)*4*10**9)
         proofs[0]['row']['thread_samples']=[]
         add=inc.summarize(p,proofs,m,'test')
+        self.assertTrue(all(r['cpu_cores']==.5 for r in add.values() if r['status']=='measured'))
         records={**self.records,**add}
         rows=inc.merge(p,records)
         self.assertEqual(len(rows),320)

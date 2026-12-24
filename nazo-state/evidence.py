@@ -15,6 +15,16 @@ def client_within_limit(percent):
 EXPECTED = dict(appendonly='no', save='', maxmemory='0', **{'maxmemory-policy':'noeviction'})
 
 
+def thread_count(port,key):
+    # Some servers accept the startup option but omit it from CONFIG GET.
+    with socket.create_connection(('127.0.0.1',port),timeout=2) as sock, sock.makefile('rb') as f:
+        sock.sendall(pack(['CONFIG','GET',key]))
+        reply=read(f)
+    if isinstance(reply,list) and len(reply)==2 and reply[0]==key.encode():
+        return int(reply[1])
+    return None
+
+
 def settings(port):
     # Only query allowlisted keys. Never record an unrestricted CONFIG dump.
     result = dict.fromkeys(EXPECTED)

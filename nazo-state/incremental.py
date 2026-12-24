@@ -18,6 +18,7 @@ import increments as inc
 import measurements
 import pages
 import two_hour as timed
+import tuning
 from measure import require, window
 from suite import digest
 
@@ -190,6 +191,37 @@ def assemble(site,root,inputs,plan):
     pages.build(stage,root/'site')
 
 
+def restore_tuning(plan,cfg,plans):
+    pending=[]
+    for name,e in plan['engines'].items():
+        project=tuning.kind(cfg['engines'][name])
+        if not project:
+            continue
+        if project=='custom':
+            e['custom_threads']=True
+        for prior in reversed(plans):
+            old=prior['engines'].get(name,{})
+            if (prior.get('thread_policy')==tuning.POLICY and 'tuning' in old
+                and all(prior[k]==plan[k] for k in ('environment','client_sha256','contract'))
+                and all(old[k]==e[k] for k in ('launch_sha256','sha256','project'))):
+                e['tuning']=old['tuning']
+                break
+        else:
+            pending.append(name)
+    return pending
+
+
+def select(plan,records):
+    plan['reuse'],plan['pending']=inc.select(plan,records)
+    for case in plan['cases']:
+        for n in plan['reuse'].get(case['name'],{}):
+            plan['engines'][n]['version']=records[inc.key(plan,n,case)]['version']
+    inc.validate(plan)
+    return {n:dict(reused=sum(n in v for v in plan['reuse'].values()),
+                   pending=[c for c,v in plan['pending'].items() if n in v])
+            for n in plan['engines']}
+
+
 def execute(args,cfg,missing):
     require(not missing,'missing executables: '+', '.join(missing))
     with tempfile.TemporaryDirectory() as temp:
@@ -210,8 +242,7 @@ def execute(args,cfg,missing):
             inputs.extend(sources(directory/'site/resp/measurements'))
         inputs=list({digest(p/'COMPLETE.json'):p for p in inputs}.values())
         by_source={h:records.copy() for h in measurements.BATCHES.values()}
-        for folder in inputs:
-            inc.ingest(folder,records,by_source)
+        previous_plans=[inc.ingest(folder,records,by_source)[0] for folder in inputs]
         cfg.update(resources(),warmup=1,settle=.1)
         cfg['host']=bench.host(cfg['server_cpus']+cfg['client_cpus'])
         executable,driver=compile_client(temp)
@@ -220,17 +251,15 @@ def execute(args,cfg,missing):
         machine['before']=hardware.snapshot()
         plan=make_plan(cfg,inc.environment(machine),driver)
         plan['machine']=machine
-        plan['reuse'],plan['pending']=inc.select(plan,records)
-        for case in plan['cases']:
-            for n in plan['reuse'].get(case['name'],{}):
-                plan['engines'][n]['version']=records[inc.key(plan,n,case)]['version']
-        inc.validate(plan)
-        summary={n:dict(reused=sum(n in v for v in plan['reuse'].values()),
-                        pending=[c for c,v in plan['pending'].items() if n in v])
-                 for n in plan['engines']}
-        print(json.dumps(dict(services=summary,windows=sum(1 for _ in inc.windows(plan)),
-                              environment=plan['environment']),indent=2),flush=True)
+        calibrate=restore_tuning(plan,cfg,previous_plans)
         if not args.run:
+            summary=select(plan,records)
+            for n in calibrate:
+                summary[n]={'calibration_required':True,'candidates':{
+                    k:tuning.candidates(tuning.kind(plan['engines'][n]),k)
+                    for k in timed.tiers(len(cfg['server_cpus']))}}
+            print(json.dumps(dict(services=summary,environment=plan['environment'],
+                                  windows=None if calibrate else sum(1 for _ in inc.windows(plan))),indent=2))
             return
         root=args.run.resolve()
         with open('/tmp/nazo-resp-benchmark.lock','a') as lock:
@@ -239,6 +268,11 @@ def execute(args,cfg,missing):
             root.mkdir(parents=True)
             marker=root/'INCOMPLETE'
             marker.touch()
+            verify_runtime(cfg,plan)
+            tuning.calibrate(cfg,plan['engines'],root/'thread-calibration',window)
+            plan['thread_policy']=tuning.POLICY
+            summary=select(plan,records)
+            print(json.dumps(dict(services=summary,windows=sum(1 for _ in inc.windows(plan)))),flush=True)
             bench.write(root/'selection.json',summary)
             if plan['pending']:
                 proof=run(cfg,plan,root)

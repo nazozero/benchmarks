@@ -4,6 +4,7 @@ import dashboard
 import audit
 import evidence
 import paired
+import tuning
 import two_hour as timed
 import json
 import math
@@ -108,7 +109,16 @@ def observation(row, meta, case, engine, raw, warm):
     if not custom:
         response_bytes(raw, case)
     require(row['completed'] == result['count'], 'wrong completed count')
-    require(row['cpu_ns'] > 0, 'no process CPU')
+    require(row['cpu_ns'] > 0 and result['elapsed'] > 0, 'missing CPU or request duration')
+    if 'cores' in case:
+        selected=tuning.setting(engine,case['cores'])
+        require(row.get('server_threads_selected')==selected,'wrong server thread setting')
+        require(row.get('server_threads_reported') in (None,selected),'reported thread mismatch')
+        # The launcher can spend an extra second waiting after the last request.
+        # Process CPU includes a small amount of setup/teardown, so these are estimates.
+        cores_used=row['cpu_ns']/1e9/result['elapsed']
+        result.update(cpu_cores=cores_used,server_pct=100*cores_used/case['cores'],
+                      server_threads_selected=selected)
     samples = [m for t, m in row['samples'] if .1*case['seconds'] <= t <= .95*case['seconds']]
     require(len(samples) >= 2, 'insufficient PSS samples')
     mem = {k: median(m[k] for m in samples)/1024 for k in samples[0]}
@@ -124,8 +134,8 @@ def score(rows, plan, case, metric):
         return 'unpaired'  # hit ratios vary with server throughput
     if plan['profile'] == 'smoke':
         return 'smoke'
-    if any(not evidence.client_within_limit(r['client_pct']) or not 0 < r['wall'] <= case['seconds']*1.06 or
-           r['elapsed'] < .98*case['seconds'] for r in rows):
+    if any(not evidence.client_within_limit(r['client_pct']) or r['wall'] <= 0 or
+           not .98*case['seconds'] <= r['elapsed'] <= case['seconds']*1.06 for r in rows):
         return 'client_or_window'
     # Even if pipeline responses are correlated, require enough whole batches.
     minimum = {'p999_us': 100000, 'p99_us': 10000}.get(metric, 1)
@@ -210,8 +220,11 @@ def render(plan,results,observations,machine,checksum,output,*,verbose=False):
             subset = [r for r in rows if r['arm'] == arm]
             if any(r['error'] for r in subset):
                 continue
-            summary.append(dict(case=name, arm=arm, **{k: median(r[k] for r in subset)
-                                                        for k in METRICS}))
+            item=dict(case=name,arm=arm,**{k:median(r[k] for r in subset) for k in METRICS})
+            if 'cpu_cores' in subset[0]:
+                item.update({k:median(x[k] for x in subset) for k in ('cpu_cores','server_pct')})
+                item['server_threads_selected']=subset[0]['server_threads_selected']
+            summary.append(item)
     if plan['profile'] == timed.PROFILE:
         require(not any(row['error'] for row in results), 'incomplete campaign: no publication')
     output.mkdir(parents=True, exist_ok=False)

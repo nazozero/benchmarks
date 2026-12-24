@@ -9,6 +9,7 @@ import attest
 import evidence
 import extended
 import measurements
+import tuning
 import two_hour as timed
 from measure import require
 from report import observation
@@ -47,7 +48,7 @@ def key(plan, name, case):
     client = (plan['driver'] if case['family']=='extended' else plan['client_sha256'])
     return fingerprint([name,e['sha256'],e['launch_sha256'],e.get('project'),plan['environment'],
                         plan['contract'],plan['seed'],plan['rounds'],plan['warmup'],plan['settle'],
-                        client,case])
+                        client,case,*tuning.identity(e,case['cores'])])
 
 
 def history(folder):
@@ -119,6 +120,9 @@ def validate(plan):
             len(env['server'])+len(env['client']), 'overlapping CPUs')
     names=set(plan['engines'])
     for engine in plan['engines'].values():
+        if 'thread_policy' in plan:
+            require(plan['thread_policy']==tuning.POLICY,'unexpected tuning policy')
+            tuning.validate(engine,timed.tiers(len(env['server'])))
         require(all(re.fullmatch('[a-f0-9]{64}',engine[k]) for k in ('sha256','launch_sha256')),
                 'invalid build fingerprint')
         if engine.get('origin'):
@@ -153,7 +157,6 @@ def summarize(plan, proofs, manifest, source):
         require(result['wall']>0,'missing timing evidence')
         if meta['control']:
             continue
-        result['server_pct']=100*row['cpu_ns']/1e9/row['wall']/case['cores']
         groups.setdefault((n,case['name']),[]).append(result)
     cells={}
     for case in plan['cases']:
@@ -161,13 +164,14 @@ def summarize(plan, proofs, manifest, source):
         for n in plan['pending'].get(c,[]):
             engine=plan['engines'][n]
             row=dict(db=n,case=c,cores=case['cores'],version=engine['version'],source=source)
+            row['server_threads_selected']=tuning.setting(engine,case['cores'])
             missing=plan['unsupported'].get(c,{}).get(n)
             if missing:
                 row.update(status='unsupported',missing=missing)
             else:
                 results=groups[n,c]
                 require([x['round'] for x in results]==list(range(1,ROUNDS+1)), 'missing observations')
-                for k in ('ops_s','p50_us','p99_us','p999_us','cpu_us','Pss','server_pct'):
+                for k in ('ops_s','p50_us','p99_us','p999_us','cpu_us','Pss','server_pct','cpu_cores'):
                     row[k]=median(v[k] for v in results)
                     require(math.isfinite(row[k]) and row[k]>0,'invalid metric')
                 q=quantiles([v['ops_s'] for v in results],method='inclusive')
@@ -321,6 +325,7 @@ def describe(out):
 每项 12 轮，预热 1 秒，间隔 0.1 秒，测量 2 秒。重复对照不进入中位数。</p>
 <p data-en="Base cases use memtier. Extended cases use 128 independent RESP2 connections, one outstanding request per connection, and validate each reply. Only scored commands count toward throughput and latency. Elapsed time includes maintenance commands.">
 基础场景使用 memtier。扩展场景使用 128 条独立 RESP2 连接，各连接同时仅有一个在途请求，逐条校验响应。辅助操作耗时计入总时间，不计入请求数和延迟分位数。</p>
+<p data-en="Each CPU tier uses one frozen server thread setting across all scored workloads. The signed plan records calibration trials and selected counts.">每个核数档的所有正式负载共用同一套服务端线程设置。签名计划记录各次校准和选择结果。</p>
 <p data-en="Client thread utilization above 95% is recorded in the CSV. It does not exclude measurements from the chart.">客户端最忙线程超过 95% 时在 CSV 中记录，实测值照常进入观测图。</p>
 <p data-en="Only fully supported cases enter the composite. The source column in the CSV identifies the signed completion manifest.">
 综合前沿仅使用所有服务共同支持的场景。CSV 的 source 列对应证据页的完成清单摘要。</p></section>""",encoding='utf8')

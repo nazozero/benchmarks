@@ -10,7 +10,7 @@ Compare throughput, P50, P99 and resource use across standalone RESP2 servers. T
 
 | Goal | Command | Behavior |
 | --- | --- | --- |
-| Preview the eight-server matrix | `bash run-eight.sh --incremental` | Verifies history and lists reused and pending scenarios. Starts no servers. |
+| Preview the eight-server matrix | `bash run-eight.sh --incremental` | Verifies history, previews reuse and lists any pending calibration. Starts no servers. |
 | Measure pending scenarios | `bash run-eight.sh --incremental --run ./runs/batch-01` | Uses a new output directory. No two-hour cap. |
 | Run the time-budgeted base matrix | `bash run-eight.sh ./runs/base-01` | Starts a fresh campaign. Stops if the full preset cannot fit the two-hour budget. |
 
@@ -51,9 +51,17 @@ Open [the local report](http://127.0.0.1:8000/resp/). Serve only `site/`. Keep `
 - Reuse requires a complete 12-round scenario with matching server binary, launch arguments, environment, client and workload. Changing only the nazo-state binary schedules all its scenarios again. Other matching servers keep their results.
 - The base matrix uses memtier. The 21 additional scenarios use a RESP2 client that checks each reply. Unsupported commands are listed separately. Only shared scenarios enter the composite.
 
+### Automatic server thread calibration
+
+Redis and Valkey tune I/O threads. KeyDB tunes server workers. Other presets keep their existing core allocation or native scheduler. In custom argument arrays use `{threads}` to opt in, or `{cores}` for the allocated vCPU count.
+
+For each tier the runner measures pipelined GET and mixed reads/writes twice per candidate, reversing the order on the second pass. It maximizes the geometric mean of the two median rates, breaking ties in favor of fewer threads. Calibration never contributes to the scores. The selected setting applies to every workload at that tier. Preview lists candidates when calibration is pending. A matching signed calibration is reused. Changing the effective thread setting invalidates only the affected service and tier.
+
 ## Read the chart
 
 One shared, valid workload is enough to display the observed frontier. The chart shows how many workloads are included. Statistical tests and their coverage targets do not remove measurements from this view.
+
+Estimated core equivalents divide server process CPU seconds by measured request seconds, excluding the client exit delay from the denominator. Server CPU expresses that estimate as a percentage of allocated vCPUs. The process counter includes some setup and cleanup, so estimates can slightly exceed 100%. The chart uses measured throughput directly.
 
 New runs flag client utilization **above 95%**. Exactly 95% is within the threshold. The base runner prefers a shared calibration setting within that limit. If none qualifies, it still measures the best available setting. Utilization alone cannot establish peak server throughput.
 

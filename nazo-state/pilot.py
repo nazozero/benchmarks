@@ -9,6 +9,7 @@ from correctness.wire import Simple, pack, read
 from measure import require, window
 from suite import canonical
 import evidence
+import tuning
 
 PROBES = [
     (['PING'], b'PONG'), (['DBSIZE'],0), (['SET','k','v'], b'OK'), (['GET','k'], b'v'),
@@ -56,7 +57,7 @@ def semantics(port):
 
 
 def binding(engine, cores):
-    return hashlib.sha256(canonical([engine['sha256'],engine['launch_sha256'],cores])).hexdigest()
+    return hashlib.sha256(canonical([engine['sha256'],engine['launch_sha256'],cores,*tuning.identity(engine,cores)])).hexdigest()
 
 
 def supported(scope, records):
@@ -107,6 +108,7 @@ def validate_contracts(plan):
     limits = tiers(len(plan['server_cpus']))
     require(set(data['contracts']) == set(data['families']) == names, 'pilot service coverage')
     for name,engine in plan['engines'].items():
+        tuning.validate(engine,limits)
         contracts = data['contracts'][name]
         require(set(contracts)==set(map(str,limits)), 'missing CPU contract')
         for n in limits:
@@ -130,6 +132,7 @@ def validate_contracts(plan):
 def collect(plan, folder, start):
     folder.mkdir()
     from two_hour import tiers
+    tuning.calibrate(plan,plan['engines'],folder/'thread-calibration',window)
     data = dict(capabilities={}, trials={}, families={}, scaling={}, contracts={})
     limits = tiers(len(plan['server_cpus']))
     for name,engine in plan['engines'].items():

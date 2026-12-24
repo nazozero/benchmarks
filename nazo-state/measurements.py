@@ -63,7 +63,6 @@ def verify(folder):
                 require(result[key] == float(saved[key]), 'metric mismatch: '+key)
             if meta['arm'] in ('AA', 'AA2'):
                 continue
-            result['server_pct'] = 100*row['cpu_ns']/1e9/row['wall']/case['cores']
             groups.setdefault((name, case['name']), []).append(result)
     summary = []
     for name, engine in plan['engines'].items():
@@ -71,7 +70,7 @@ def verify(folder):
             rows = groups[name, case['name']]
             require([r['round'] for r in rows] == list(range(1, 13)), 'missing round')
             stats = {k: median(r[k] for r in rows) for k in
-                     ('ops_s', 'p50_us', 'p99_us', 'p999_us', 'cpu_us', 'Pss', 'server_pct')}
+                     ('ops_s', 'p50_us', 'p99_us', 'p999_us', 'cpu_us', 'Pss', 'server_pct', 'cpu_cores')}
             q = quantiles([r['ops_s'] for r in rows], method='inclusive')
             summary.append(dict(db=name, version=BUILDS.get(name, engine['version']),
                                 case=case['name'], cores=case['cores'], **stats,

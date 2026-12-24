@@ -35,11 +35,11 @@ function summarize(rows, selected) {
     const average = key => mean(subset.map(r=>r[key]));
     const relative = (key,best) => mean(subset.map(r=>
       r[key]/best(...cases.get(r.case).map(peer=>peer[key]))));
-    return {db,version:subset[0].version,
+    return {db,version:subset[0].version,threads:selected?subset[0].server_threads_selected:null,
       x:selected ? average('ops_s') : 100*relative('ops_s',Math.max),
       y:selected ? average('p99_us') : relative('p99_us',Math.min),
       p50:selected ? average('p50_us') : relative('p50_us',Math.min),
-      cpu:average('server_pct'), pss:average('Pss'), spread:average('iqr_pct')};
+      cpu:average('server_pct'), cores:average('cpu_cores'), pss:average('Pss'), spread:average('iqr_pct')};
   });
   for (const p of points) p.front = !points.some(q=>
     q.x>=p.x && q.y<=p.y && (q.x>p.x || q.y<p.y));
@@ -123,21 +123,21 @@ export function mount(section,rows){
     const header=head.insertRow();
     const unit=selected?'µs':'×';
     for(const label of [say('数据库','Database'),say('吞吐量','Throughput')+(selected?' (ops/s)':' (%)'),
-      'P50 ('+unit+')','P99 ('+unit+')',say('波动','Dispersion'),say('服务端 CPU','Server CPU'),'PSS (MiB)']){
+      'P50 ('+unit+')','P99 ('+unit+')',say('波动','Dispersion'),say('服务端 CPU','Server CPU'),say('等效核数','Core equivalents'),'PSS (MiB)']){
       const th=document.createElement('th');th.scope='col';th.textContent=label;header.append(th);
     }
     for(const p of points){
       const tr=body.insertRow();
       const th=document.createElement('th');th.scope='row';th.textContent=names[p.db];
-      const version=document.createElement('small');version.textContent=p.version;th.append(version);tr.append(th);
+      const version=document.createElement('small');version.textContent=p.version+(p.threads?' · '+p.threads+say(' 线程',' threads'):'');th.append(version);tr.append(th);
       tr.classList.toggle('front',p.front);
-      for(const value of [format(p.x),format(p.p50),format(p.y),format(p.spread)+'%',format(p.cpu)+'%',format(p.pss)])
+      for(const value of [format(p.x),format(p.p50),format(p.y),format(p.spread)+'%',format(p.cpu)+'%',format(p.cores),format(p.pss)])
         tr.insertCell().textContent=value;
     }
     for(const row of unavailable){
       const tr=body.insertRow();
       tr.insertCell().textContent=names[row.db];
-      const message=tr.insertCell();message.colSpan=6;
+      const message=tr.insertCell();message.colSpan=7;
       message.textContent=say('不支持','Unsupported')+' · '+row.missing;
     }
     plot(svg,points,selected,say);

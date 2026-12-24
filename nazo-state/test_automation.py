@@ -257,7 +257,9 @@ class Automation(unittest.TestCase):
                     'Gets':{'Count':gets},'Sets':{'Count':n-gets},'CPU':{'avg_cpu_utilization_pct':20}},
                     'configuration':{'ratio':ratio,'key_pattern':case.get('pattern','R:R'),'expiry_range':'120:180'}})
             mem=dict(Pss=123,Pss_Anon=100,Pss_File=23)
-            return dict(verified=case['keys'],completed=2000000*d,cpu_ns=1000000,
+            import tuning
+            return dict(server_threads_selected=tuning.setting(engine,case['cores']),
+                verified=case['keys'],completed=2000000*d,cpu_ns=1000000,
                 samples=[[.3*d,mem],[.6*d,mem]],wall=d,
                 runtime_before={'threads':1},runtime_after={'threads':1},
                 expiry=dict(live=case['keys'],min_pttl_ms=119000,max_pttl_ms=179000),
