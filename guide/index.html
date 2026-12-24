@@ -16,7 +16,19 @@
 <div class="jump"><a href="#setup"><span data-en="Setup">准备环境</span></a><a href="#performance"><span data-en="Performance">性能基准</span></a><a href="#correctness-run"><span data-en="Correctness">正确性验证</span></a></div>
 <section id="setup"><h2><span data-en="Before you start">准备环境</span></h2><p><span data-en="Use Git, Python 3.11 or later, OpenSSL 3 and readable procfs, sysfs and cgroup CPU statistics. The runner allocates separate server and client cores automatically. Incremental runs also need Rust 1.70+.">需要 Git、Python 3.11 或更新版本、OpenSSL 3 和可读的 procfs、sysfs、cgroup CPU 统计。工具按可用资源自动分配独立的服务端和客户端核心。增量模式还需 Rust 1.70+。</span></p><div class="terminal"><code>git clone --depth 1 https://github.com/nazozero/benchmarks.git</code><button class="copy"><span data-en="Copy">复制</span></button></div>
 <p><span data-en="The script does not install servers. Prepare the official builds and the specified memtier_benchmark version on PATH.">脚本不会安装服务。按官方说明准备服务端和指定版本的 memtier_benchmark，并加入 PATH。</span></p><a href="https://github.com/nazozero/benchmarks/tree/main/nazo-state"><span data-en="Executable names and version requirements">查看程序名称与版本要求</span> ↗</a></section>
-<section id="performance"><h2><span data-en="Run performance benchmarks">执行性能基准</span></h2><h3><span data-en="Preview incremental workloads">预览增量计划</span></h3>
+<section id="performance"><h2><span data-en="Run performance benchmarks">执行性能基准</span></h2><h3><span data-en="Adaptive CPU allocation">动态 CPU 分配</span></h3>
+<p><span data-en="The incremental suite reads Linux affinity, cgroup limits and SMT topology. It keeps sibling threads on the same side and uses the same CPU sets for every server. Example layouts below assume two threads per physical core and no additional limits.">增量测试读取 Linux 亲和性、cgroup 配额和 SMT 拓扑。同一物理核的线程不会跨服务端和客户端分配，所有数据库使用相同的 CPU 集合。下表示例按每核双线程、无额外配额限制计算。</span></p>
+<div class="wrap"><table><thead><tr><th data-en="Usable vCPUs">可用 vCPU</th><th data-en="Server">服务端</th><th data-en="Client">客户端</th><th data-en="GET / MIX tiers">GET / MIX 档位</th></tr></thead><tbody>
+<tr><th>16</th><td>8</td><td>8</td><td>1 / 4 / 8</td></tr>
+<tr><th>24</th><td>8</td><td>16</td><td>1 / 4 / 8</td></tr>
+<tr><th>32</th><td>12</td><td>20</td><td>1 / 4 / 8 / 12</td></tr>
+<tr><th>48</th><td>16</td><td>32</td><td>1 / 4 / 8 / 16</td></tr>
+<tr><th>64</th><td>24</td><td>40</td><td>1 / 4 / 8 / 16 / 24</td></tr>
+<tr><th>96</th><td>32</td><td>64</td><td>1 / 4 / 8 / 16 / 32</td></tr>
+<tr><th>128</th><td>48</td><td>80</td><td>1 / 4 / 8 / 16 / 48</td></tr>
+</tbody></table></div>
+<p><span data-en="Other workloads use the maximum tier. The preview lists CPU sets and memtier workers separately. With 40 client vCPUs, 32 workers each manage 4 connections for the 128-connection cases. A different CPU layout triggers new measurements.">其他负载使用最大档。预览分别列出可用 CPU 集合与 memtier 工作线程数。例如，客户端分到 40 个 vCPU 时，128 连接场景使用 32 个线程，每线程 4 条连接。CPU 分配变化会触发重新测量。</span></p>
+<h3><span data-en="Preview incremental workloads">预览增量计划</span></h3>
 <p><span data-en="Verify archived evidence and preview reuse. When thread calibration is pending, the preview lists candidates. No servers are started.">核验归档证据并预览复用情况。需要校准的服务会列出候选线程数。此命令不启动服务。</span></p>
 <div class="terminal"><code>bash benchmarks/nazo-state/run-eight.sh --incremental</code><button class="copy"><span data-en="Copy">复制</span></button></div>
 <h3><span data-en="Measure pending workloads">增量补测</span></h3>
