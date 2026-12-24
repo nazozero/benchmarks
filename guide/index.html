@@ -4,7 +4,7 @@
 <title>运行指南 · nazozero / benchmarks</title>
 <meta name="description" content="RESP 数据库正确性验证与可复现性能测试。公开方法、逐项结果与 Linux 运行指南。">
 <link rel="icon" href="../mark.svg"><link rel="stylesheet" href="../site.css?v=5">
-<script defer src="../site.js?v=8"></script>
+<script defer src="../site.js?v=9"></script>
 </head><body data-section="3">
 <header class="top"><div class="container bar">
 <a class="brand" href="../"><img src="../mark.svg" width="32" height="32" alt="">nazozero <span>/</span> <b>benchmarks</b></a>
@@ -36,6 +36,10 @@
 <div class="terminal"><code>bash benchmarks/nazo-state/run-eight.sh --incremental --run batch-01</code><button class="copy"><span data-en="Copy">复制</span></button></div>
 <p><span data-en="New runs flag client utilization above 95%. Exactly 95% is within the threshold. Diagnostic notes and statistical tests do not hide measurements from the observed frontier.">新测试在客户端繁忙度超过 95% 时记录提示，正好 95% 不触发。诊断记录与统计判胜不影响观测前沿展示。</span></p>
 <p><span data-en="Redis and Valkey tune I/O threads, and KeyDB tunes server workers. Each CPU tier uses one setting selected by pipelined GET and mixed reads/writes. Calibration trials do not count toward results.">Redis 和 Valkey 自动校准 I/O 线程，KeyDB 校准服务工作线程。每个核数档通过流水线 GET 和混合读写选定统一配置，校准试跑不计入正式成绩。</span></p>
+<h3><span data-en="Eight hosts · memory and persistence">八机八库 · 内存与持久化</span></h3>
+<p><span data-en="Use one dedicated host per service. The controller checks CPU, memory and storage baselines before starting all eight services in parallel. It downloads and verifies each completed archive.">每库独占一台同规格机器。控制端先核对 CPU、内存和存储基线，再并行启动八库。每库完成即下载并校验归档。</span></p>
+<p><span data-en="The queue cycle scores LPUSH and RPOP together once. Each supported scenario has 12 scored rounds and two A/A repeats. Windows last 3 s in memory, 8 s for everysec and 5 s for always. Each available mode also has a separate 5-minute MIX. Recovery checks process crashes only.">队列场景合并统计 LPUSH 和 RPOP，仅计一次。每项支持的场景测 12 轮，另加两次 A/A 对照。内存模式每窗 3 秒，everysec 为 8 秒，always 为 5 秒。每种可用模式另做 5 分钟持续混合读写。恢复测试仅模拟进程崩溃。</span></p>
+<p><a href="https://github.com/nazozero/benchmarks/blob/main/nazo-state/FLEET.md"><span data-en="Host setup, execution and download recovery">机器准备、执行和断线续传</span> ↗</a></p>
 <h3><span data-en="Preview the time-budgeted base suite">预览限时基础矩阵</span></h3><p><span data-en="This checks the environment, executable paths and planned window count without starting servers.">此命令只检查环境、程序路径和预计窗口数，不启动服务。</span></p><div class="terminal"><code>python3 -B benchmarks/nazo-state/auto.py --preset nazo redis valkey kevy kividb dragonfly keydb garnet --scope full</code><button class="copy"><span data-en="Copy">复制</span></button></div>
 <h3><span data-en="Split an incremental run across two hosts">双机分配增量测试</span></h3>
 <p><span data-en="Preview on a host with all eight binaries. The planner uses archived timings, remaining scenarios and calibration costs to write two disjoint service lists. It starts no servers.">在装齐八库的机器上预览。工具按归档耗时、待测场景和校准成本生成两份互不重叠的服务清单，不启动数据库。</span></p>
