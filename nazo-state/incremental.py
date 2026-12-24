@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -12,6 +13,7 @@ import audit
 import bench
 import distribution
 import evidence
+import datasets
 import extended
 import hardware
 import increments as inc
@@ -57,10 +59,10 @@ def make_plan(cfg,env,driver):
                 cases=inc.cases(env['server'],env['client']))
 
 
-def compile_client(folder):
-    executable=folder/'cycle-client'
-    subprocess.run(['rustc','--edition=2021','-O',str(extended.RUST),'-o',str(executable)],check=True)
-    return executable,dict(source=digest(extended.RUST),binary=digest(executable))
+def compile_client(folder, source=extended.RUST):
+    executable=folder/(source.stem+'-client')
+    subprocess.run(['rustc','--edition=2021','-O',str(source),'-o',str(executable)],check=True)
+    return executable,dict(source=digest(source),binary=digest(executable))
 
 
 def verify_runtime(cfg,plan):
@@ -71,6 +73,11 @@ def verify_runtime(cfg,plan):
     require(inc.environment(current)==plan['environment'],'resource settings changed')
     require(digest(cfg['client'])==plan['client_sha256'] and
             digest(cfg['cycle_client'])==plan['driver']['binary'],'client changed')
+    if 'dataset' in plan:
+        info=plan['dataset']
+        require(digest(cfg['dataset_client'])==info['driver']['binary'] and
+                digest(datasets.RUST)==info['driver']['source'] and
+                datasets.capture(current)['l3']==info['facts']['l3'],'dataset driver or cache changed')
     require(all(digest(e['argv'][0])==plan['engines'][n]['sha256'] for n,e in cfg['engines'].items()),
             'server binary changed')
 
@@ -251,6 +258,12 @@ def execute(args,cfg,missing):
         machine['before']=hardware.snapshot()
         plan=make_plan(cfg,inc.environment(machine),driver)
         plan['machine']=machine
+        facts=datasets.capture(machine)
+        binary,identity=compile_client(temp,datasets.RUST)
+        cfg['dataset_client']=str(binary)
+        plan['dataset']=dict(facts=facts,sizes=datasets.sizes(machine,facts),driver=identity)
+        plan['cases'].extend(inc.dataset_cases(plan))
+        print('Dataset sizing (bytes):', plan['dataset']['sizes'],file=sys.stderr)
         calibrate=restore_tuning(plan,cfg,previous_plans)
         if not args.run:
             summary=select(plan,records)

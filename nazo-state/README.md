@@ -36,7 +36,7 @@ cd benchmarks/nazo-state
 bash run-eight.sh --incremental
 ```
 
-Check the preview before starting. The archived 48-vCPU configuration assigns 16 vCPUs to the server and 32 to the client. It has **19 base scenarios and 21 additional scenarios**. Smaller machines may have fewer CPU tiers.
+Check the preview before starting. The archived 48-vCPU configuration assigns 16 vCPUs to the server and 32 to the client. It has **19 base scenarios, 21 command scenarios and up to 6 working-set scenarios**. Smaller machines may have fewer CPU tiers.
 
 ```bash
 bash run-eight.sh --incremental --run ./runs/batch-01
@@ -49,6 +49,7 @@ Open [the local report](http://127.0.0.1:8000/resp/). Serve only `site/`. Keep `
 
 - The runner verifies the published archive and the last verified run in the output parent directory. Preview uses the current directory for local history. Use `--previous PATH` to select a completed run explicitly.
 - Reuse requires a complete 12-round scenario with matching server binary, launch arguments, environment, client and workload. Changing only the nazo-state binary schedules all its scenarios again. Other matching servers keep their results.
+- GET, MIX (95% reads) and HOT (Zipf, s=1) each compare small and large keyspaces with 1 KiB values at the maximum CPU tier. The preview reports payload sizes in bytes or a skip reason. The 1 GiB target scales with server L3 and available memory. Budget extra time for loading and verifying every key in each window.
 - The base matrix uses memtier. The 21 additional scenarios use a RESP2 client that checks each reply. Unsupported commands are listed separately. Only shared scenarios enter the composite.
 
 ### Automatic server thread calibration

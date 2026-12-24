@@ -364,7 +364,8 @@ def window(plan, engine, case, out):
                 caps = capabilities(port)
                 caps.update(semantics(port))
                 return caps
-            custom = case.get('family') == 'extended'
+            dataset = case.get('family') == 'dataset'
+            custom = dataset or case.get('family') == 'extended'
             if custom:
                 import extended
                 if plan.get('probe_only'):
@@ -380,6 +381,9 @@ def window(plan, engine, case, out):
                        '--print-percentiles=50,99,99.9', '--json-out-file='+str(dest), *args]
                 if custom:
                     cmd = [plan['cycle_client'],str(port),str(duration),str(case['threads']),str(program)]
+                    if dataset:
+                        cmd = [plan['dataset_client'],str(port),str(duration),str(case['threads']),
+                               str(case['keys']),case['op'],str(case['seed']),phase]
                     path = dest
                 (out/(phase+'.argv')).write_text(json.dumps(cmd))
                 samples, threads = [], []
@@ -429,7 +433,16 @@ def window(plan, engine, case, out):
                 return result_row
 
             if custom:
-                checks = extended.prepare(port,case,program)
+                if dataset:
+                    import datasets
+                    import hardware
+                    available = hardware.snapshot()['memory']['MemAvailable']
+                    require(min([available,*datasets.headroom()]) >= 2*case['keys']*case['value_bytes'],
+                            'insufficient memory for frozen dataset')
+                    query(port,datasets.records(case,True))
+                    checks = [(['DBSIZE'],case['keys'])]
+                else:
+                    checks = extended.prepare(port,case,program)
                 query(port,checks)
                 run('warmup',[],plan['warmup'])
                 query(port,checks)
@@ -438,7 +451,10 @@ def window(plan, engine, case, out):
                 baseline = evidence.runtime(port,server.pid)
                 receipt = run('measure',[],case['seconds'])
                 check_owner(server,port,plan['server_cpus'])
-                query(port,checks)
+                if dataset:
+                    receipt['changed_keys']=datasets.check(port,case,receipt['completed'])
+                else:
+                    query(port,checks)
                 return dict(receipt,server=argv,verified=case['keys'],
                             config_before=before,config_after=evidence.settings(port),
                             runtime_before=baseline,runtime_after=evidence.runtime(port,server.pid))

@@ -7,6 +7,7 @@ from statistics import median, quantiles
 
 import attest
 import evidence
+import datasets
 import extended
 import measurements
 import tuning
@@ -43,9 +44,22 @@ def cases(server, client):
     return base + extended.workloads(len(server),128)
 
 
+def dataset_cases(plan):
+    if 'dataset' not in plan:
+        return []
+    info=plan['dataset']
+    require(info['sizes']==datasets.sizes(plan['machine'],info['facts']), 'incorrect dataset sizing')
+    require(all(re.fullmatch('[a-f0-9]{64}', info['driver'][k]) for k in ('source','binary')),
+            'invalid dataset driver')
+    return datasets.workloads(len(plan['environment']['server']),info['sizes'])
+
+
 def key(plan, name, case):
     e=plan['engines'][name]
     client = (plan['driver'] if case['family']=='extended' else plan['client_sha256'])
+    if case['family']=='dataset':
+        info=plan['dataset']
+        client=[info['driver'],info['facts']['l3']]
     return fingerprint([name,e['sha256'],e['launch_sha256'],e.get('project'),plan['environment'],
                         plan['contract'],plan['seed'],plan['rounds'],plan['warmup'],plan['settle'],
                         client,case,*tuning.identity(e,case['cores'])])
@@ -114,7 +128,7 @@ def validate(plan):
     require(environment(plan['machine'])==env,'inconsistent machine evidence')
     require(plan['client_busy_limit_pct']==evidence.CLIENT_BUSY_LIMIT,'unexpected client threshold')
     require(plan['contract']=='memory' and plan['warmup']==1 and plan['settle']==.1 and
-            plan['rounds']==ROUNDS and plan['seed']==2026 and plan['cases']==cases(env['server'],env['client']),
+            plan['rounds']==ROUNDS and plan['seed']==2026 and plan['cases']==cases(env['server'],env['client'])+dataset_cases(plan),
             'noncanonical matrix')
     require(env['server'] and env['client'] and len(set(env['server']+env['client']))==
             len(env['server'])+len(env['client']), 'overlapping CPUs')
@@ -181,7 +195,7 @@ def summarize(plan, proofs, manifest, source):
                 row.update(status='measured',iqr_pct=100*(q[2]-q[0])/q[1],
                            busy=peak,client_samples=sum(v is not None for v in samples),
                            client_above_limit=None if peak is None else peak>evidence.CLIENT_BUSY_LIMIT,
-                           client_avg=None if case['family']=='extended' else median(v['client_pct'] for v in results))
+                           client_avg=None if case['family'] in ('extended','dataset') else median(v['client_pct'] for v in results))
             cells[key(plan,n,case)]=row
     return cells
 
@@ -287,6 +301,21 @@ def describe(out):
     batches=list(sources(folder))
     rows=json.loads((folder/'summary.json').read_bytes())
     selected={r['source'] for r in rows}
+    for batch in reversed(batches):
+        plan=json.loads((batch/'plan.json').read_bytes())
+        if batch.name in selected and 'dataset' in plan:
+            sizes=plan['dataset']['sizes']
+            if 'skipped' in sizes:
+                reasons={'L3 unavailable':'无法读取 L3','L3 too small':'L3 容量过小','insufficient memory':'可用内存不足'}
+                en='Dataset pairs skipped · '+sizes['skipped']
+                zh='未执行数据集对照 · '+reasons[sizes['skipped']]
+            else:
+                detail=' / '.join(f"{sizes[k]/datasets.MIB:g} MiB" for k in ('small','large'))
+                cache=f"{sizes['l3_bytes']/datasets.MIB:g} MiB"
+                en=f'Small / large payload · {detail} · Server L3 {cache}'
+                zh=f'小组 / 大组值载荷 · {detail} · 服务端 L3 {cache}'
+            replace(resp/'workloads.html','</section>',f'<p data-en="{en}">{zh}</p></section>')
+            break
     count=len({r['case'] for r in rows})
     services=len({r['db'] for r in rows})
     n=sum(r['status']=='measured' for r in rows)*ROUNDS

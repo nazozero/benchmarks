@@ -11,6 +11,7 @@ from unittest.mock import patch
 import audit
 import auto
 import bench
+import datasets
 import extended
 import incremental
 import increments as inc
@@ -41,12 +42,50 @@ def fake_proof(case,meta,i):
              runtime_before={'threads':2},runtime_after={'threads':2},
              config_before={},config_after={},samples=[[.4,{'Pss':2048}],[1,{'Pss':2048}]],
              thread_samples=[[0,{'1':5}],[1500000000,{'1':70}]],hz=100)
+    if case['family']=='dataset':
+        row['changed_keys']=int(case['op']=='MIX')
     proof=audit.sanitize(row,measure,phase(1))
     proof['row']['control']=meta['control']
     return proof
 
 
 class Matrix(unittest.TestCase):
+    def test_linux_dataset_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for name,value in [('memory.max','max'),('memory.high','4096'),('memory.current','1000')]:
+                (root/name).write_text(value)
+            with patch('datasets.controller_groups',return_value=[root]):
+                self.assertEqual(datasets.headroom(),[3096])
+            for name,value in [('level','3'),('size','32768K'),('type','Unified'),('shared_cpu_list','0-15')]:
+                (root/name).write_text(value)
+            with patch.object(Path,'glob',return_value=[root]):
+                self.assertEqual(datasets.cache_bytes(0),('0-15',32*datasets.MIB))
+
+    def test_dataset_sizes(self):
+        mb=datasets.MIB
+        m=dict(server=[0,1],before={'memory':{'MemAvailable':8192*mb}},ram=8192*mb,limit=None)
+        f=dict(l3=[['0-1',32*mb]]*2,remaining=[])
+        s=datasets.sizes(m,f)
+        self.assertEqual((s['small'],s['large']),(4*mb,1024*mb))
+        f['remaining']=[1500*mb]
+        self.assertEqual(datasets.sizes(m,f)['large'],256*mb)
+        f['l3']=[['0',64*mb],['1',64*mb]]
+        self.assertIn('skipped',datasets.sizes(m,f))
+        f['remaining']=[]
+        self.assertEqual(datasets.sizes(m,f)['l3_bytes'],128*mb)
+        f['l3'][0]=['',0]
+        self.assertIn('skipped',datasets.sizes(m,f))
+        cases=datasets.workloads(16,s)
+        self.assertEqual(len(cases),6)
+        for c in cases:
+            cmd,_=next(datasets.records(c,True))
+            self.assertEqual(len(cmd[2]),1024)
+            self.assertEqual(cmd[1],cmd[2][:8])
+            if c['op']=='MIX':
+                with self.assertRaises(ValueError):
+                    datasets.verify_changes(c,20,0)
+
     def test_extended(self):
         cases=extended.workloads(16,128)
         self.assertEqual(len(set(c['name'] for c in cases)),21)
@@ -263,8 +302,28 @@ class Replay(unittest.TestCase):
         with self.assertRaises(ValueError):
             inc.merge(p,records)
 
-    def test_build_with_mock_tokens(self):
+    def include_pairs(self):
         p=self.p
+        facts=dict(l3=[['0-15',32*datasets.MIB]]*16,remaining=[])
+        p['dataset']=dict(facts=facts,sizes=datasets.sizes(p['machine'],facts),
+                          driver=dict(binary='f'*64,source=digest(datasets.RUST)))
+        p['cases'].extend(inc.dataset_cases(p))
+        p['reuse'],p['pending']=inc.select(p,self.records)
+        return p
+
+    def test_dataset_reuse(self):
+        p=self.p
+        records={inc.key(p,n,c):dict(status='measured',source='test')
+                 for n in p['engines'] for c in p['cases']}
+        self.include_pairs()
+        reuse,pending=inc.select(p,records)
+        self.assertEqual((len(reuse),len(pending)),(40,6))
+        p['dataset']['sizes']['large']*=2
+        with self.assertRaises(ValueError):
+            inc.validate(p)
+
+    def test_build_with_mock_tokens(self):
+        p=self.include_pairs()
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             d=root/'proof'
@@ -292,9 +351,10 @@ class Replay(unittest.TestCase):
                 incremental.assemble(self.site,root,[d],p)
                 folder=root/'site/resp/measurements'
                 rows=json.loads((folder/'summary.json').read_bytes())
-                self.assertEqual(len(rows),320)
+                self.assertEqual(len(rows),368)
+                self.assertIn('1024 MiB',(root/'site/resp/workloads.html').read_text(encoding='utf8'))
                 self.assertEqual(sum(x['source'] in measurements.BATCHES.values() for x in rows),152)
-                self.assertIn('40', (root/'site/resp/results.html').read_text(encoding='utf8'))
+                self.assertIn('46', (root/'site/resp/results.html').read_text(encoding='utf8'))
                 self.assertFalse(inc.select(p,{**self.records,**inc.verify_batch(d)[1]})[1])
                 (d/'observations.json').write_bytes(b'[]')
                 with self.assertRaises(ValueError):

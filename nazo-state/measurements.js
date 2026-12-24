@@ -5,6 +5,11 @@ const mean = values => values.length === 1 ? values[0] :
   Math.exp(values.reduce((sum,n)=>sum+Math.log(n),0)/values.length);
 
 function workload(id, say) {
+  if(id.includes('-dataset-')){
+    const [cpu,,tier,op,keys]=id.split('-');
+    const size=keys>=1048576?keys/1048576+' GiB':keys/1024+' MiB';
+    return cpu.slice(3)+' vCPU · '+op+' · '+(tier==='large'?say('大组','Large'):say('小组','Small'))+' · '+size+' · P1';
+  }
   if(id.includes('-extended-')){
     const [cpu,op]=id.split('-extended-');
     const command=op.replace(/-c\d+-p1$/,'');
@@ -201,6 +206,12 @@ export function mount(section,rows){
       'P50 ('+unit+')','P99 ('+unit+')',say('波动','Dispersion'),say('服务端 CPU','Server CPU'),say('等效核数','Core equivalents'),'PSS (MiB)']){
       const th=document.createElement('th');th.scope='col';th.textContent=label;header.append(th);
     }
+    const op=selected.includes('-dataset-') && selected.split('-')[3];
+    if(op){
+      for(const label of [say('吞吐量 · 大/小','Throughput · large/small'),say('P99 · 大/小','P99 · large/small')]){
+        const th=document.createElement('th');th.scope='col';th.textContent=label;header.append(th);
+      }
+    }
     for(const p of points){
       const tr=body.insertRow();
       const th=document.createElement('th');th.scope='row';th.textContent=names[p.db];
@@ -208,6 +219,12 @@ export function mount(section,rows){
       tr.classList.toggle('front',p.front);
       for(const value of [format(p.x),format(p.p50),format(p.y),format(p.spread)+'%',format(p.cpu)+'%',format(p.cores),format(p.pss)])
         tr.insertCell().textContent=value;
+      if(op){
+        const pair=tier=>rows.find(r=>r.db===p.db && r.case.includes('-dataset-'+tier+'-'+op+'-'));
+        const small=pair('small'),large=pair('large');
+        for(const key of ['ops_s','p99_us'])
+          tr.insertCell().textContent=format(large[key]/small[key])+'×';
+      }
     }
     for(const row of unavailable){
       const tr=body.insertRow();

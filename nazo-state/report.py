@@ -70,7 +70,10 @@ def extract(folder, meta, case, engine):
 def observation(row, meta, case, engine, raw, warm):
     require(all(row[k] == v for k,v in meta.items()), 'order mismatch')
     require(row['verified']==case['keys'], 'missing verification')
-    custom = case.get('family') == 'extended'
+    custom = case.get('family') in ('extended','dataset')
+    if case.get('family')=='dataset':
+        import datasets
+        datasets.verify_changes(case,row['completed'],row['changed_keys'])
     if custom:
         import extended
         result = extended.stats(raw,case,case['seconds'])
