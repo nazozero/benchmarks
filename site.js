@@ -36,6 +36,7 @@ function translate(){
  });
  const title=[document.querySelector('.report-nav [aria-current]'),bar.querySelector('[aria-current]')];
  document.title=title.filter(Boolean).map(a=>a.textContent).join(' · ')+' · nazozero / benchmarks';
+ document.querySelector('[data-benchmark]')?.renderMetrics?.(say);
  if($('q')){
    $('q').placeholder=say('搜索用例','Search cases');
    $('q').setAttribute('aria-label',$('q').placeholder);
@@ -140,7 +141,15 @@ async function report(main,path,hash){
  const key=link.getAttribute('href').slice(1);
  let section;
  try{
-   section=await data(path+key+'.html',html=>content(html,'section[data-page="'+key+'"]'))
+   section=await data(path+key+'.html',html=>content(html,'section[data-page="'+key+'"]'));
+   if(section.hasAttribute('data-benchmark')&&!section.renderMetrics){
+     const base=new URL('resp/measurements/',root);
+     const [chart,rows]=await Promise.all([
+       import(new URL('chart.js?v=1',base).href),
+       data(new URL('summary.json',base).href,JSON.parse)
+     ]);
+     if(!section.renderMetrics)chart.mount(section,rows)
+   }
  }catch{
    section=document.createElement('section');
    section.innerHTML='<p role="alert" data-en="Could not load this section.">未能加载此页。</p><button data-retry data-en="Retry">重新加载</button>'

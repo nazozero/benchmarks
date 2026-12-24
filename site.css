@@ -290,3 +290,42 @@ nav a{font-size:12px}
 @media(max-width:600px){[data-section="2"] .report-nav a:last-child{grid-column:1/-1}}
 @media(max-width:355px){.report-nav a{font-size:12px}}
 .report-nav:has([href="#trust"][aria-current])+.archive{display:none}
+
+/* Performance results share the report panel and site typography. */
+.bench-head,.bench-legend{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.content .bench-head :is(h2,h3,p){margin:0}
+.content .bench-head p{margin-top:6px;font:13px/1.65 var(--mono)}
+.bench-export{padding:7px 14px;border:1px solid var(--line);border-radius:8px;background:white;font-size:14px}
+.bench-facts{display:grid;grid-template-columns:repeat(4,1fr);margin:25px 0 32px;border-block:1px solid var(--line)}
+.bench-facts div{display:flex;align-items:baseline;gap:12px;padding:15px 0}
+.bench-facts strong{font:650 26px/1.4 var(--mono);letter-spacing:-.05em}
+.bench-facts span,.bench-head label{font-size:14px;color:var(--muted)}
+.bench-head label{display:flex;align-items:center;gap:10px;max-width:100%}
+.bench-head select{font-weight:550}
+[data-benchmark] figure{margin:16px 0 32px;background:white;border:1px solid var(--line);border-radius:12px;padding:19px 22px}
+.bench-legend,[data-benchmark] figcaption{font-size:13px;color:var(--muted)}
+.bench-legend span+span,.front th{color:var(--link)}
+.bench-legend span+span:before,.front th:before{content:"";display:inline-block;width:9px;height:9px;background:#07735a;border-radius:50%;margin-right:7px}
+[data-benchmark] figcaption{text-align:right}
+[data-benchmark] svg{width:100%;height:330px;display:block}
+[data-benchmark] .grid{stroke:#e4ebe9}
+[data-benchmark] svg text{font:12px system-ui;fill:var(--muted)}
+[data-benchmark] svg :is(.label,.front){paint-order:stroke;stroke:white;stroke-width:4px;stroke-linejoin:round}
+[data-benchmark] svg .label{font-weight:600;fill:var(--ink)}
+[data-benchmark] svg .front{font-weight:720;fill:var(--link)}
+[data-benchmark] tbody tr:hover td{background:#f3f9f7}
+[data-benchmark] td:first-of-type{font-weight:650}
+.content .bench-info{font-size:14px;max-width:none}
+.seal details{margin-top:12px;overflow-wrap:anywhere}
+.seal summary{cursor:pointer;color:var(--link);font-weight:600}
+.seal details a{display:inline-block;margin:6px 12px 0 0;font:13px var(--mono)}
+@media(max-width:760px){
+ .bench-facts{grid-template-columns:repeat(2,1fr);margin:18px 0 24px}
+ .bench-facts div{padding:9px 0;gap:7px}
+ .bench-facts strong{font-size:21px}
+ .bench-facts span,.bench-legend,[data-benchmark] figcaption{font-size:12px}
+ .bench-head label{width:100%}
+ .bench-head select{flex:1;width:0;padding-inline:7px}
+ [data-benchmark] figure{padding:12px 8px}
+ [data-benchmark] svg{height:300px}
+}
