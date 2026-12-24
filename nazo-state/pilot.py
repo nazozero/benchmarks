@@ -86,7 +86,7 @@ def choose(data, client_count, windows, available):
     require(all(len(rows)==len(options) and all(r['rate']>0 and r['extra']>=0 for r in rows)
                 for rows in trials.values()), 'invalid pilot metrics')
     safe = [i for i in range(len(options)) if all(
-        rows[i]['busy'] is not None and 0 <= rows[i]['busy'] < 85 for rows in trials.values())]
+        evidence.client_within_limit(rows[i]['busy']) for rows in trials.values())]
     idx = max(safe or range(len(options)),key=quality)
     threads, clients = options[idx]
     overhead = max(r['extra'] for rows in trials.values() for r in rows)

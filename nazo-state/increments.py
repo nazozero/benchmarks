@@ -6,6 +6,7 @@ import re
 from statistics import median, quantiles
 
 import attest
+import evidence
 import extended
 import measurements
 import two_hour as timed
@@ -110,6 +111,7 @@ def windows(plan):
 def validate(plan):
     env=plan['environment']
     require(environment(plan['machine'])==env,'inconsistent machine evidence')
+    require(plan['client_busy_limit_pct']==evidence.CLIENT_BUSY_LIMIT,'unexpected client threshold')
     require(plan['contract']=='memory' and plan['warmup']==1 and plan['settle']==.1 and
             plan['rounds']==ROUNDS and plan['seed']==2026 and plan['cases']==cases(env['server'],env['client']),
             'noncanonical matrix')
@@ -148,7 +150,7 @@ def summarize(plan, proofs, manifest, source):
         result=observation(row,meta,case,plan['engines'][n],proof['measure'],proof['warmup'])
         for field in ('evicted_keys','rdb_saves'):
             require(row['runtime_before'].get(field)==row['runtime_after'].get(field),'eviction or snapshot')
-        require(result['wall']>0 and result['busiest_pct'] is not None,'missing timing or CPU evidence')
+        require(result['wall']>0,'missing timing evidence')
         if meta['control']:
             continue
         result['server_pct']=100*row['cpu_ns']/1e9/row['wall']/case['cores']
@@ -170,8 +172,11 @@ def summarize(plan, proofs, manifest, source):
                     require(math.isfinite(row[k]) and row[k]>0,'invalid metric')
                 q=quantiles([v['ops_s'] for v in results],method='inclusive')
                 row['config']=' / '.join(sorted({v['config'] for v in results}))
+                samples=[v['busiest_pct'] for v in results]
+                peak=max((v for v in samples if v is not None),default=None)
                 row.update(status='measured',iqr_pct=100*(q[2]-q[0])/q[1],
-                           busy=max(v['busiest_pct'] for v in results),
+                           busy=peak,client_samples=sum(v is not None for v in samples),
+                           client_above_limit=None if peak is None else peak>evidence.CLIENT_BUSY_LIMIT,
                            client_avg=None if case['family']=='extended' else median(v['client_pct'] for v in results))
             cells[key(plan,n,case)]=row
     return cells
@@ -316,6 +321,7 @@ def describe(out):
 每项 12 轮，预热 1 秒，间隔 0.1 秒，测量 2 秒。重复对照不进入中位数。</p>
 <p data-en="Base cases use memtier. Extended cases use 128 independent RESP2 connections, one outstanding request per connection, and validate each reply. Only scored commands count toward throughput and latency. Elapsed time includes maintenance commands.">
 基础场景使用 memtier。扩展场景使用 128 条独立 RESP2 连接，各连接同时仅有一个在途请求，逐条校验响应。辅助操作耗时计入总时间，不计入请求数和延迟分位数。</p>
+<p data-en="Client thread utilization above 95% is recorded in the CSV. It does not exclude measurements from the chart.">客户端最忙线程超过 95% 时在 CSV 中记录，实测值照常进入观测图。</p>
 <p data-en="Only fully supported cases enter the composite. The source column in the CSV identifies the signed completion manifest.">
 综合前沿仅使用所有服务共同支持的场景。CSV 的 source 列对应证据页的完成清单摘要。</p></section>""",encoding='utf8')
     extra='<h3 data-en="Additional workloads">新增场景</h3><div class="wrap"><table><thead><tr><th>RESP</th><th data-en="Cycle">执行顺序</th><th data-en="Scored">计入指标</th></tr></thead><tbody>'

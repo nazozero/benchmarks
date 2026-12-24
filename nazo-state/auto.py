@@ -158,8 +158,9 @@ def main():
                 print('result timestamp',status,flush=True)
                 checked = replay.verify(root,checksum,digest(root/'COMPLETE.json'),initial=True)
                 publication.finish(root,private,checked)
-                bench.write(root/'status.json',dict(state=checked['state'],publishable=checked['publishable']))
-                print(checked['state'],'report',root/'report/index.html',flush=True)
+                state = 'VERIFIED' if checked['publishable'] else 'MISSING_TIMESTAMP'
+                bench.write(root/'status.json',dict(state=state,publishable=checked['publishable']))
+                print(state,'report',root/'report/index.html',flush=True)
         except BaseException as exc:
             if (root/'public').is_dir():
                 (root/'public').rename(root/'withheld')

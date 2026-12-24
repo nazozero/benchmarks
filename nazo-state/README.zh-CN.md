@@ -1,0 +1,89 @@
+# RESP2 性能基准
+
+[English](README.md) · **简体中文** · [仓库首页](../README.zh-CN.md)
+
+比较独立 RESP2 服务端的吞吐量、P50、P99 和资源占用。报告默认展示共同负载的综合帕累托前沿，选择单项负载可查看实测值。越往右吞吐量越高，越往下 P99 越低。
+
+[实测结果](https://nazozero.github.io/benchmarks/resp/#results) · [测试方法](https://nazozero.github.io/benchmarks/resp/#methods) · [负载说明](https://nazozero.github.io/benchmarks/resp/#workloads) · [可信证据](https://nazozero.github.io/benchmarks/resp/#trust)
+
+## 选择运行方式
+
+| 目标 | 命令 | 执行范围 |
+| --- | --- | --- |
+| 预览八库计划 | `bash run-eight.sh --incremental` | 核验历史证据，列出复用项与待测项，不启动服务 |
+| 增量补测 | `bash run-eight.sh --incremental --run ./runs/batch-01` | 使用新目录，只测待测项，不设两小时上限 |
+| 限时运行基础矩阵 | `bash run-eight.sh ./runs/base-01` | 全新测量，预计完整预设超出两小时预算时停止 |
+
+## 准备 Linux 环境
+
+建议选用空闲的 Linux 服务器，减少其他任务对测量的影响。准备 Python 3.11+、OpenSSL 3、Git、可读的 procfs 和 sysfs，以及 cgroup CPU 统计。增量模式还需要 Rust 1.70+ 和允许执行程序的临时目录。使用官方发布包或项目推荐方式安装 [memtier_benchmark](https://github.com/redis/memtier_benchmark/tree/609d7a188b806ff00ac3472c7f8f486e74c72d00) 和参测服务。
+
+八库预设从 `PATH` 查找以下程序，斜杠分隔可替代的名称。
+
+```text
+memtier_benchmark   nazo-state-server   redis-server    valkey-server
+kevy / kevy-server  kividb              keydb-server    GarnetServer
+dragonfly / dragonfly-x86_64 / dragonfly-aarch64
+```
+
+只使用可信的前台程序和临时数据目录。测试环境不要接入生产数据或凭据。
+
+## 预览与执行
+
+```bash
+git clone https://github.com/nazozero/benchmarks.git
+cd benchmarks/nazo-state
+bash run-eight.sh --incremental
+```
+
+先检查预览结果。归档测试使用 48 vCPU，服务端分配 16 vCPU，客户端分配 32 vCPU。该配置下共有 **19 项基础场景和 21 项新增场景**。可用核心较少时，核数档位会相应减少。
+
+```bash
+bash run-eight.sh --incremental --run ./runs/batch-01
+python3 -m http.server 8000 --bind 127.0.0.1 --directory ./runs/batch-01/site
+```
+
+打开[本地报告](http://127.0.0.1:8000/resp/)。只对外提供 `site/` 目录，`raw/` 原始资料留在本地。以上命令不会将结果上传到 GitHub。
+
+### 如何复用已有结果
+
+- 工具核验公开归档和输出父目录下最近一次核验通过的报告。预览时从当前目录查找本地历史，也可用 `--previous PATH` 指定已完成的运行目录。
+- 每次复用一个完整的 12 轮场景。服务端二进制、启动参数、环境、客户端和负载定义均须匹配。只更新 nazo-state 二进制时，该库全部重测，其他条件未变的库继续复用。
+- 基础矩阵使用 memtier，新增 21 项使用逐条校验响应的 RESP2 客户端。不支持的命令单列，综合图只计算各库共同支持的场景。
+
+## 如何读图
+
+只要有一项共同有效的负载，就能展示观测前沿。图中标出纳入计算的场景数。配对检验结果和统计覆盖率不影响这个视图。
+
+新测试的客户端繁忙度**超过 95%** 才提示，正好 95% 不触发。基础矩阵校准时优先选择满足该条件的共同并发档。如果所有档位都超出，仍按表现最好的共同档位测量。仅凭繁忙度无法判断服务端是否达到峰值。
+
+## 选择其他服务
+
+下列命令都只预览。选择其中一种，追加 `--run 新目录` 即可执行。
+
+```bash
+python3 -B auto.py --incremental --preset redis valkey
+python3 -B auto.py --incremental --services services.json
+```
+
+`services.json` 示例包含一个预设和一个自定义程序。自定义启动参数必须包含 `{port}` 占位符。
+
+```json
+{
+  "reference": "redis",
+  "candidate": ["/opt/example/server", "--bind", "127.0.0.1", "--port", "{port}", "--threads", "{cores}", "--dir", "{dir}"]
+}
+```
+
+## 复核已发布结果
+
+在 Linux 上从本目录执行，两个目标目录均须尚未创建。复核无需启动数据库或压测客户端。
+
+```bash
+git clone --depth 1 --branch gh-pages https://github.com/nazozero/benchmarks.git ../gh-pages
+python3 -B pages.py ../gh-pages ../verified-site
+```
+
+复核程序检查签名、两份 RFC 3161 时间戳和文件摘要，再逐窗口重算指标。在线测量向 FreeTSA 发送 SHA-256 摘要和时间戳协议元数据。缺少时间戳时不能发布。质量记录和配对统计检验独立于实测结果发布。
+
+[完整测试协议](PROTOCOL.zh-CN.md) · [正确性测试](correctness/README.md) · [嵌入式验收](acceptance/README.md)

@@ -32,13 +32,17 @@ class Frontier(unittest.TestCase):
         self.assertTrue(p['B']['robust'])
 
     def test_quality_and_single(self):
-        for names,flag in [('A','unresolved'),('AB','noisy'),('AB','config_unverified')]:
+        for names,flag in [('A','unresolved'),('AB','failed')]:
             p,c=self.run_case({k:[(1,1)]*10 for k in names},flag)
             self.assertIsNone(p['A']['hits'])
             self.assertTrue(all(r['eligible']==0 and r['fraction'] is None for r in c))
-        p,c=self.run_case(dict(A=[(1,1)]*10,B=[(2,2)]*10),'descriptive_only')
-        self.assertTrue(p['A']['observed'])
-        self.assertIsNone(p['A']['robust'])
+        for flag in ('unpaired','insufficient','noisy','config_unverified','source_unverified',
+                     'client_or_window','client_scaling'):
+            p,c=self.run_case(dict(A=[(1,1)]*10,B=[(2,2)]*10),flag)
+            self.assertTrue(p['A']['observed'])
+            self.assertIsNone(p['A']['robust'])
+            self.assertEqual(p['A']['robust_block'],flag)
+            self.assertFalse(p['A']['confirmed_by'])
 
     def test_no_cross_tier_or_control(self):
         plan=dict(engines={'a':{},'b':{}},rounds=10,cases=[dict(name=k,cores=n) for k,n in [('x',1),('y',4),('z',4)]])
@@ -47,7 +51,7 @@ class Frontier(unittest.TestCase):
                    **dict.fromkeys(AXES,10)) for c in 'xyz' for a in 'ab' for k in range(1,11)]
         _,coverage=analyze(plan,rows,decisions)
         groups=[r for r in coverage if r['mode']=='observed' and r['arm']=='a' and r['axis']=='Pss']
-        self.assertEqual([(r['cores'],r['hits'],r['eligible'],r['planned']) for r in groups],[(1,0,1,1),(4,1,1,2)])
+        self.assertEqual([(r['cores'],r['hits'],r['eligible'],r['planned']) for r in groups],[(1,0,1,1),(4,2,2,2)])
         with self.assertRaises(ValueError):
             analyze(plan,rows+rows[:1],decisions)
         with self.assertRaises(ValueError):
@@ -62,7 +66,7 @@ class Composite(unittest.TestCase):
         rows=[]
         flags=[]
         for c in ('x','y','bad','solo'):
-            flags.append(dict(case=c,ops_s='noisy' if c=='bad' or blocked else 'unresolved',
+            flags.append(dict(case=c,ops_s='failed' if c=='bad' or blocked else 'unresolved',
                               **dict.fromkeys(AXES,'unresolved')))
             for a in ('a','b'):
                 rate,cost,mem = ((100,2,4) if a=='a' else (25,1,1)) if c=='x' else (
@@ -79,6 +83,9 @@ class Composite(unittest.TestCase):
         groups,rows=self.fixture()
         self.assertEqual(rows,self.fixture(1000000)[1])
         for p in rows:
+            if p['cores']==1:
+                self.assertEqual((p['mode'],p['eligible'],p['planned']),('observed',1,1))
+                continue
             self.assertEqual((p['cores'],p['eligible'],p['planned']),(4,2,3))
             self.assertAlmostEqual(p['x'],50)
             self.assertAlmostEqual(p['memory'],200)
@@ -88,13 +95,14 @@ class Composite(unittest.TestCase):
             self.assertEqual(p['hits'],10)
         for g in groups:
             if g['cores']==4:
-                self.assertEqual(g['excluded'],{'bad':'noisy'})
+                self.assertEqual(g['excluded'],{'bad':'failed'})
                 self.assertEqual(g['included'],['x','y'])
 
     def test_partial_coverage(self):
         groups,rows=self.fixture(minimum=80)
-        self.assertFalse(rows)
-        self.assertEqual({g['minimum'] for g in groups if g['cores']==4},{3})
+        self.assertEqual({(r['cores'],r['mode']) for r in rows},{(1,'observed'),(4,'observed')})
+        self.assertEqual({g['mode']:g['minimum'] for g in groups if g['cores']==4},
+                         {'observed':1,'robust':3})
 
     def test_no_fabricated_composite(self):
         groups,rows=self.fixture(blocked=True)
@@ -112,7 +120,7 @@ class Composite(unittest.TestCase):
         _,aggregate=composite(plan,rows,points)
         self.assertTrue(all(not p['robust'] and p['confirmed_by']=='a'
                             for p in aggregate if p['mode']=='robust' and p['arm']=='b'))
-        flags[0]['Pss']='descriptive_only'
+        flags[0]['Pss']='unpaired'
         points,_=analyze(plan,rows,flags)
         _,aggregate=composite(plan,rows,points)
         self.assertEqual({p['mode'] for p in aggregate},{'observed'})

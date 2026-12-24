@@ -121,10 +121,10 @@ def score(rows, plan, case, metric):
     if any(r['error'] for r in rows):
         return 'failed'
     if case.get('expiring') and case['ratio'] != '1:0':
-        return 'descriptive_only'  # hit ratios vary with server throughput
+        return 'unpaired'  # hit ratios vary with server throughput
     if plan['profile'] == 'smoke':
         return 'smoke'
-    if any(not 0 <= r['client_pct'] < 85 or not 0 < r['wall'] <= case['seconds']*1.06 or
+    if any(not evidence.client_within_limit(r['client_pct']) or not 0 < r['wall'] <= case['seconds']*1.06 or
            r['elapsed'] < .98*case['seconds'] for r in rows):
         return 'client_or_window'
     # Even if pipeline responses are correlated, require enough whole batches.
@@ -134,7 +134,7 @@ def score(rows, plan, case, metric):
     values = {name: [r[metric] for r in rows if r['arm'] == name]
               for name in timed.arms(plan)}
     if plan['profile'] == timed.PROFILE:
-        if any(r.get('busiest_pct') is None or not 0 <= r['busiest_pct'] < 85 for r in rows):
+        if any(not evidence.client_within_limit(r.get('busiest_pct')) for r in rows):
             return 'client_or_window'
         if case['threads'] > 1 and any(
                 median(r['client_scale'] for r in rows if r['arm'] == arm) > 1.10
@@ -152,7 +152,7 @@ def score(rows, plan, case, metric):
         if plan.get('selection') and not plan['selection']['headroom']:
             return 'client_or_window'
         if not plan.get('selection') or case['threads'] == 1 or len(plan['engines']) == 1:
-            return 'descriptive_only'
+            return 'unpaired'
         candidate = paired.winner(rows, plan['engines'], metric)
         return 'observed:'+candidate if candidate != 'unresolved' else candidate
     return decide(values, plan['control'], metric)

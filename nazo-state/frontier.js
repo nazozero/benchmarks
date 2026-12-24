@@ -1,4 +1,4 @@
-let axis='p99_us',mode='robust',combined=true,focusArm='',showCI=true;
+let axis='p99_us',mode='observed',combined=true,focusArm='',showCI=true;
 function overview(metrics){
 const n=Number(scene.split('-')[0].slice(3)), cases=d.cases.filter(c=>c.startsWith('cpu'+n+'-'));
 const all=d.frontier.filter(p=>p.axis===axis&&p.cores===n);

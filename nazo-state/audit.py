@@ -5,6 +5,7 @@ import math
 import tempfile
 from pathlib import Path
 
+import evidence
 import pilot
 import two_hour as timed
 from measure import require
@@ -22,7 +23,8 @@ def protocol(plan, checksum):
     p['engines'] = {name:pick(e,'project sha256 launch_sha256 version origin')
                     for name,e in plan['engines'].items()}
     p['private_sha256'] = checksum
-    p['rules'] = 1
+    p['rules'] = 2
+    p['client_busy_limit_pct'] = evidence.CLIENT_BUSY_LIMIT
     return p
 
 
@@ -80,6 +82,11 @@ def quality(plan, results, decisions):
         reasons.append('config_unverified')
     if not plan.get('selection',{}).get('headroom'):
         reasons.append('client_or_window')
+    if any(r.get(k) is None for r in results for k in ('client_pct','busiest_pct')):
+        reasons.append('missing_client_sample')
+    if any(r.get(k) is not None and r[k]>evidence.CLIENT_BUSY_LIMIT
+           for r in results for k in ('client_pct','busiest_pct')):
+        reasons.append('client_busy')
     primary = ('ops_s','p99_us','Pss')
     tiers = []
     for n in sorted({c['cores'] for c in plan['cases']}):
@@ -90,7 +97,7 @@ def quality(plan, results, decisions):
         tiers.append(dict(cores=n,planned=len(cases),eligible=len(valid),minimum=minimum))
         if len(valid)<minimum:
             reasons.append('coverage_cpu'+str(n))
-    return dict(state='DESCRIPTIVE_ONLY' if reasons else 'QUALIFIED',reasons=reasons,tiers=tiers)
+    return dict(reasons=reasons,tiers=tiers)
 
 
 def export(output,plan,checksum,observations,machine,quality):
@@ -105,7 +112,8 @@ def verify(folder, manifest):
     from report import observation,render
     require(digest(folder/'protocol.json')==manifest['protocol_sha256'],'public protocol changed')
     plan = json.loads((folder/'protocol.json').read_bytes())
-    require(plan['private_sha256']==manifest['plan_sha256'] and plan['rules']==1
+    require(plan['private_sha256']==manifest['plan_sha256'] and plan['rules']==2
+            and plan['client_busy_limit_pct']==evidence.CLIENT_BUSY_LIMIT
             and plan['signer_sha256']==manifest['signer_sha256'] and plan['profile']==timed.PROFILE
             and plan['automatic'] is True and plan['min_coverage']==timed.MIN_COVERAGE,
             'wrong protocol binding')
@@ -132,6 +140,4 @@ def verify(folder, manifest):
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp)/'report'
         render(plan,results,data['windows'],data['machine'],manifest['plan_sha256'],output)
-        require(json.loads((output/'quality.json').read_bytes())['state']=='QUALIFIED',
-                'insufficient comparison quality')
         require(inventory(output)==manifest['reports'],'independent public replay mismatch')

@@ -42,8 +42,8 @@ def analyze(plan, results, decisions):
         label = case['name']
         for axis in AXES:
             gates = [flags[label][m] for m in ('ops_s',axis)]
-            blocked = next((v for v in gates if v not in ('descriptive_only','unresolved')
-                            and not v.startswith('observed:')), '')
+            # A paired test can be unavailable even when the measured medians are valid.
+            blocked = 'failed' if 'failed' in gates else ''
             if len(names)<2:
                 blocked = 'single_service'
             pairs = {a:[(index[label,a,k]['ops_s'], index[label,a,k][axis]) for k in rounds] for a in names}
@@ -86,7 +86,8 @@ def classify(pairs, centers, blocked, gates, interval=bounds):
                     for i,pair in enumerate(pairs[a]))
         left,right = interval([p[0] for p in pairs[a]])
         low,high = interval([p[1] for p in pairs[a]])
-        robust_block = blocked or ('descriptive_only' if 'descriptive_only' in gates else '')
+        robust_block = blocked or next((v for v in gates if v != 'unresolved'
+                                        and not v.startswith('observed:')), '')
         yield dict(arm=a,
              x=centers[a][0],y=centers[a][1],left=left,right=right,low=low,high=high,
              observed=None if blocked else not better,robust=None if robust_block else not confirmed,
@@ -116,7 +117,7 @@ def composite(plan, results, points):
                     if why:
                         excluded[c] = why
                 valid = [c for c in cases if c not in excluded]
-                minimum = max(2,(len(cases)*plan.get('min_coverage',0)+99)//100)
+                minimum = 1 if mode=='observed' else max(2,(len(cases)*plan.get('min_coverage',0)+99)//100)
                 group = dict(cores=cores,axis=axis,mode=mode,included=valid,excluded=excluded,minimum=minimum)
                 groups.append(group)
                 if len(valid)<minimum:

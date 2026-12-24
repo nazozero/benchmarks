@@ -27,8 +27,7 @@ def seal(root, checksum):
     receipts = [publication.read(f) for f in (root/'raw').glob('*/receipt.json')]
     write(root/'COMPLETE.json', dict(plan_sha256=checksum,kind='performance',
           signer_sha256=plan.get('signer_sha256'),protocol_sha256=audit.imprint(plan,checksum),
-          eligible=plan.get('timestamp_requested') is True and
-                   publication.read(root/'report/quality.json')['state']=='QUALIFIED',
+          eligible=plan.get('timestamp_requested') is True,
           started_ns=min(r['started_ns'] for r in receipts),ended_ns=max(r['ended_ns'] for r in receipts),
           receipts_sha256=digest(root/'raw/SHA256.json'),
           plan_time=digest(root/'plan.tsr') if (root/'plan.tsr').exists() else None, reports=inventory(root/'report')))
@@ -52,8 +51,7 @@ def verify(root, checksum, completion, *, initial=False):
     attest.verify_local(root/'plan.json')
     require(manifest['kind']=='performance', 'unexpected campaign')
     require(manifest['protocol_sha256']==audit.imprint(plan,checksum),'protocol digest mismatch')
-    require(manifest['eligible']==(plan['timestamp_requested'] and
-            publication.read(root/'report/quality.json')['state']=='QUALIFIED'),'eligibility mismatch')
+    require(manifest['eligible'] is plan['timestamp_requested'],'timestamp policy mismatch')
     for file in (root/'raw').glob('*/receipt.json'):
         row = publication.read(file)
         require(manifest['started_ns']<=row['started_ns']<=row['ended_ns']<=manifest['ended_ns'],

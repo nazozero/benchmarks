@@ -11,6 +11,7 @@ import attest
 import audit
 import bench
 import distribution
+import evidence
 import extended
 import hardware
 import increments as inc
@@ -51,7 +52,7 @@ def make_plan(cfg,env,driver):
         engines[name]=dict(project=engine['project'],sha256=checksum,
                            launch_sha256=inc.fingerprint(argv[1:]),version='sha256-'+checksum[:12])
     return dict(engines=engines,environment=env,driver=driver,client_sha256=digest(cfg['client']),
-                contract='memory',rounds=inc.ROUNDS,seed=2026,warmup=1,settle=.1,unsupported={},
+                contract='memory',client_busy_limit_pct=evidence.CLIENT_BUSY_LIMIT,rounds=inc.ROUNDS,seed=2026,warmup=1,settle=.1,unsupported={},
                 cases=inc.cases(env['server'],env['client']))
 
 

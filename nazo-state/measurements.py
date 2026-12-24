@@ -32,7 +32,11 @@ def verify(folder):
     checked = publication.status(folder, manifest, recomputed=True)
     require(checked['plan_timestamp'] and checked['result_timestamp'], 'timestamps required')
     attest.verify_local(folder/'verification.json')
-    require(checked == publication.read(folder/'verification.json'), 'verification changed')
+    # The three pinned receipts predate separation of publication and statistics.
+    # Verify their original signatures above, then compare all evidence fields.
+    saved = publication.read(folder/'verification.json')
+    saved.pop('state', None)
+    require(checked == saved, 'verification changed')
     report = folder/'report'
     for name in FILES:
         require(digest(report/name) == manifest['reports'][name], 'changed file: '+name)

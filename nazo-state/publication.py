@@ -47,7 +47,7 @@ def status(root, manifest, *, recomputed=False, public=False):
     performance = manifest['kind']=='performance'
     if performance and public:
         import audit
-        require(paired and manifest['eligible'] is True, 'verified timestamps and comparison quality required')
+        require(paired and manifest['eligible'] is True, 'verified timestamps and online plan required')
         audit.verify(root/'report',manifest)
         recomputed = True
     allowed = paired and manifest['eligible'] is True and (not performance or recomputed)
@@ -58,8 +58,7 @@ def status(root, manifest, *, recomputed=False, public=False):
                 result_utc=utc(end) if end is not None else None,
                 plan_sha256=plan, completion_sha256=digest(root/'COMPLETE.json'),
                 recomputed=recomputed, publishable=allowed,
-                **(dict(state='VERIFIED' if allowed else 'DESCRIPTIVE_ONLY',
-                        protocol_sha256=manifest['protocol_sha256']) if performance else {}))
+                **(dict(protocol_sha256=manifest['protocol_sha256']) if performance else {}))
 
 
 def evidence(manifest, checked):

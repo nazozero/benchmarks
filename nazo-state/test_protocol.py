@@ -37,7 +37,7 @@ class Protocol(unittest.TestCase):
         raw['ALL STATS']['Totals']['Misses/sec'] = 18
         with self.assertRaises(ValueError):
             response_bytes(raw, case)
-        self.assertEqual(score([dict(error='')], {}, case, 'ops_s'), 'descriptive_only')
+        self.assertEqual(score([dict(error='')], {}, case, 'ops_s'), 'unpaired')
 
     def test_tls_profiles(self):
         from types import SimpleNamespace
@@ -77,7 +77,7 @@ class Protocol(unittest.TestCase):
         case = dict(seconds=30, pipeline=16)
         self.assertEqual(score([row], dict(profile='core'), case, 'p999_us'), 'insufficient')
         self.assertEqual(score([row], dict(profile='smoke'), case, 'p999_us'), 'smoke')
-        row['client_pct'] = 91
+        row['client_pct'] = 96
         self.assertEqual(score([row], dict(profile='core'), case, 'ops_s'), 'client_or_window')
         row['error'] = 'timeout'
         self.assertEqual(score([row], dict(profile='core'), case, 'ops_s'), 'failed')

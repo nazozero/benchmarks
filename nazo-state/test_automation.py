@@ -104,12 +104,17 @@ class Automation(unittest.TestCase):
         rows = [dict(rate=r,extra=.3,busy=b) for r,b in [(50,35),(92,60),(100,90)]]
         data = dict(trials={'a':rows,'b':rows})
         selection = pilot.choose(data,8,1000,7000)
-        self.assertEqual(selection['clients'],64)
+        self.assertEqual(selection['clients'],128)
         self.assertEqual(selection['seconds'],5)
         with self.assertRaisesRegex(ValueError,'over budget'):
             pilot.choose(data,8,1900,6000)
         for row in rows:
             row['busy']=95
+        self.assertTrue(pilot.choose(data,8,1000,7000)['headroom'])
+        rows[-1]['busy']=95.01
+        self.assertEqual(pilot.choose(data,8,1000,7000)['clients'],64)
+        for row in rows:
+            row['busy']=95.01
         self.assertFalse(pilot.choose(data,8,1000,7000)['headroom'])
 
     def test_scope_is_frozen(self):
@@ -192,7 +197,7 @@ class Automation(unittest.TestCase):
                         asset_digest='sha256:'+sha,
                         url='https://github.com/'+distribution.PROJECTS[project]+'/releases/download/fixture/fixture')
 
-    def test_blocked_publications(self):
+    def test_quality_notes_and_invalid_measurements(self):
         with self.tsa(),patch('distribution.identify',return_value=None):
             self.campaign(False,'unverified_origin')
         with self.tsa(),patch('distribution.identify',side_effect=self.source):
@@ -289,10 +294,14 @@ class Automation(unittest.TestCase):
             self.assertIn('SwapUsed',json.loads((root/'raw/before.json').read_bytes())['memory'])
             self.assertTrue(json.loads((root/'verification.json').read_bytes())['recomputed'])
             self.assertFalse((root/'INCOMPLETE').exists())
+            quality=publication.read(root/'report/quality.json')
+            self.assertNotIn('state',quality)
+            self.assertEqual(publication.read(root/'status.json')['state'],
+                             'MISSING_TIMESTAMP' if offline else 'VERIFIED')
             if fault:
-                self.assertFalse((root/'public').exists())
-                self.assertIn(fault,publication.read(root/'report/quality.json')['reasons'])
-                self.assertEqual(publication.read(root/'status.json')['state'],'DESCRIPTIVE_ONLY')
+                self.assertIn(fault,quality['reasons'])
+                self.assertTrue(publication.verify(root/'public')['publishable'])
+                self.assertEqual(quality,publication.read(root/'public/report/quality.json'))
                 return
             if not offline:
                 self.assertTrue(publication.verify(root/'public')['publishable'])

@@ -5,6 +5,13 @@ import time
 
 from correctness.wire import pack, read
 
+CLIENT_BUSY_LIMIT = 95
+
+
+def client_within_limit(percent):
+    return percent is not None and 0 <= percent <= CLIENT_BUSY_LIMIT
+
+
 EXPECTED = dict(appendonly='no', save='', maxmemory='0', **{'maxmemory-policy':'noeviction'})
 
 

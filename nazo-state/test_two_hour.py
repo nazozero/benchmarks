@@ -125,7 +125,13 @@ class ProtocolTests(unittest.TestCase):
                 for name in timed.arms(plan) for _ in range(10)]
         def result():
             return score(rows, plan, plan['cases'][0], 'ops_s')
-        self.assertEqual(result(), 'descriptive_only')
+        self.assertEqual(result(), 'unpaired')
+        for k in ('client_pct','busiest_pct'):
+            rows[0][k]=95
+            self.assertEqual(result(),'unpaired')
+            rows[0][k]=95.01
+            self.assertEqual(result(),'client_or_window')
+            rows[0][k]=20
         for name in ('AA','AA2'):
             for r in rows:
                 r['ops_s'] = 20 if r['arm'] == name else 10
@@ -169,7 +175,7 @@ class ProtocolTests(unittest.TestCase):
             report.report(root/'raw',digest(file),root/'report')
             self.assertEqual(len(seen),plan['budget']['windows'])
             self.assertTrue(all(a == b for a,b in seen))
-            self.assertIn('descriptive_only',(root/'report/decisions.csv').read_text())
+            self.assertIn('unpaired',(root/'report/decisions.csv').read_text())
             replay.snapshot(root, plan)
             replay.seal(root, digest(file))
             completion = digest(root/'COMPLETE.json')
@@ -192,7 +198,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertAlmostEqual(evidence.busiest(samples,100),90)
         self.assertIsNone(evidence.busiest(samples[:1],100))
         for field,value,reason in [('config','unknown','config_unverified'),
-                                   ('busiest_pct',90,'client_or_window'),
+                                   ('busiest_pct',96,'client_or_window'),
                                    ('client_scale',1.2,'client_scaling')]:
             rows = [dict(arm=name,error='',config='matched',busiest_pct=25,client_scale=1,
                          client_pct=20,wall=2,elapsed=2,count=20000,ops_s=10)

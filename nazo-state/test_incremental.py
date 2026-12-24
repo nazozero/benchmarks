@@ -27,7 +27,7 @@ def archived(folder):
     env=inc.environment(machine)
     return dict(machine=machine,engines=plan['engines'],environment=env,client_sha256=plan['client_sha256'],
                 driver=dict(binary='b'*64,source=digest(extended.RUST)),cases=inc.cases(env['server'],env['client']),
-                contract='memory',warmup=1,settle=.1,rounds=12,seed=2026,unsupported={})
+                contract='memory',client_busy_limit_pct=95,warmup=1,settle=.1,rounds=12,seed=2026,unsupported={})
 
 
 def fake_proof(case,meta,i):
@@ -183,6 +183,7 @@ class Replay(unittest.TestCase):
         p['unsupported']={c:{'redis':'RPOP'}}
         proofs=[fake_proof(case,meta,i) for i,(_,case,meta) in enumerate(inc.windows(p))]
         m=dict(started_ns=0,ended_ns=len(proofs)*4*10**9)
+        proofs[0]['row']['thread_samples']=[]
         add=inc.summarize(p,proofs,m,'test')
         records={**self.records,**add}
         rows=inc.merge(p,records)
