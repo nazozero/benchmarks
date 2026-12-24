@@ -2,6 +2,7 @@
 import csv
 import json
 import shutil
+from html import escape
 from pathlib import Path
 from statistics import median, quantiles
 
@@ -68,7 +69,7 @@ def verify(folder):
             stats = {k: median(r[k] for r in rows) for k in
                      ('ops_s', 'p50_us', 'p99_us', 'p999_us', 'cpu_us', 'Pss', 'server_pct')}
             q = quantiles([r['ops_s'] for r in rows], method='inclusive')
-            summary.append(dict(host=batch, db=name, version=BUILDS.get(name, engine['version']),
+            summary.append(dict(db=name, version=BUILDS.get(name, engine['version']),
                                 case=case['name'], cores=case['cores'], **stats,
                                 iqr_pct=100*(q[2]-q[0])/q[1],
                                 client_avg=median(r['client_pct'] for r in rows),
@@ -93,7 +94,7 @@ def build(src, dst):
             baseline = settings
         require(settings == baseline, 'different workload settings')
         rows.extend(summary)
-        evidence.append((batch, checked))
+        evidence.append((batch, checked, escape(' / '.join('nazo-state' if n == 'nazo' else n for n in sorted(plan['engines'])))))
     require(len(rows) == 152 and len({r['db'] for r in rows}) == 8, 'incomplete services')
     with (dst/'eight48.csv').open('w', newline='', encoding='utf8') as stream:
         writer = csv.DictWriter(stream, fieldnames=rows[0])

@@ -76,8 +76,8 @@ def build(src, out):
             replace(out/'index.html','href="resp/#methods"><span data-en="Explore methods">了解测试方法',
                     'href="resp/"><span data-en="Open results">查看实测结果')
         block = ''
-        for batch, proof in evidence:
-            block += ('<article class="seal"><h3>'+batch+' · RFC 3161</h3><p>'+proof['plan_utc']+
+        for batch, proof, services in evidence:
+            block += ('<article class="seal"><h3>'+services+' · RFC 3161</h3><p>'+proof['plan_utc']+
                       ' → '+proof['result_utc']+'</p><code>'+proof['completion_sha256']+'</code>'
                       '<p><a href="measurements/'+batch+'/verification.json">Verification ↗</a> · '
                       '<a href="measurements/'+batch+'/report/quality.json">Quality ↗</a></p></article>')
