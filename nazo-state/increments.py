@@ -33,9 +33,45 @@ def environment(machine):
                 details=machine['details'])
 
 
+def tiers(maximum):
+    return sorted({n for n in (1,4,8,16,maximum) if n<=maximum})
+
+
+def layout(groups,quotas):
+    # One list per physical core, restricted to CPUs available to this process.
+    cpus=[i for g in groups for i in g]
+    require(len(groups)>=2 and all(groups) and len(set(cpus))==len(cpus),
+            'need separate physical cores for client and server')
+    caps=[int(q)//int(p) for q,p in (v.split() for v in quotas) if q!='max']
+    budget=min([len(cpus),*caps])
+    require(budget>=2,'need at least two usable logical CPUs')
+    step=4 if budget<48 else 8
+    target=budget//2 if budget<=16 else max(8,(3*budget//8)//step*step)
+
+    # Prefer whole cores. Mixed SMT widths occur with restricted affinity masks.
+    # Keep the first matching allocation so uniform 48-thread hosts retain their IDs.
+    choices={0:()}
+    for i,group in enumerate(groups):
+        for used,indices in list(choices.items()):
+            size=used+len(group)
+            if size<=target:
+                choices.setdefault(size,indices+(i,))
+        if target in choices:
+            break
+    chosen=set(choices[max(choices)])
+    if not chosen:
+        chosen={min(range(len(groups)),key=lambda i:len(groups[i]))}
+    def spread(part):
+        return [g[j] for j in range(max(map(len,part))) for g in part if j<len(g)]
+    server=spread([g for i,g in enumerate(groups) if i in chosen])[:target]
+    client=spread([g for i,g in enumerate(groups) if i not in chosen])[:budget-len(server)]
+    require(len(client)>=len(server),'insufficient client resources')
+    return dict(server_cpus=server,client_cpus=client)
+
+
 def cases(server, client):
-    threads = max(t for t in (1,2,4,8,16,32) if t<=len(client))
-    base = timed.workloads(dict(server_cpus=server,client_cpus=client))
+    threads = max(t for t in (1,2,4,8,16,32,64,128) if t<=len(client))
+    base = timed.workloads(dict(server_cpus=server,client_cpus=client),levels=tiers(len(server)))
     for case in base:
         if '-c64-' in case['name']:
             case['name']=case['name'].replace('-c64-', '-c128-')
@@ -65,7 +101,11 @@ def key(plan, name, case):
     if case['family']=='dataset':
         info=plan['dataset']
         client=[info['driver'],info['facts']['l3']]
-    return fingerprint([name,e['sha256'],e['launch_sha256'],e.get('project'),plan['environment'],
+    # Legacy runs could only allocate 16+32. Preserve their exact fingerprints.
+    env=plan['environment']
+    if 'core_groups' in plan and (len(env['server'])>16 or len(env['client'])>32):
+        env=dict(env,core_groups=plan['core_groups'])
+    return fingerprint([name,e['sha256'],e['launch_sha256'],e.get('project'),env,
                         plan['contract'],plan['seed'],plan['rounds'],plan['warmup'],plan['settle'],
                         client,case,*tuning.identity(e,case['cores'])])
 
@@ -146,6 +186,13 @@ def validate(plan):
     require(plan.get('controls') in (None,SAMPLED),'unexpected controls')
     env=plan['environment']
     require(environment(plan['machine'])==env,'inconsistent machine evidence')
+    if len(env['server'])>16 or len(env['client'])>32:
+        require('core_groups' in plan,'missing topology for expanded CPU layout')
+    if 'core_groups' in plan:
+        groups=plan['core_groups']
+        require(len(groups)==env['physical'] and sum(map(len,groups))==env['allowed'] and
+                layout(groups,env['quota'])==dict(server_cpus=env['server'],client_cpus=env['client']),
+                'CPU allocation inconsistent with physical topology')
     require(plan['client_busy_limit_pct']==evidence.CLIENT_BUSY_LIMIT,'unexpected client threshold')
     require(plan['contract']=='memory' and plan['warmup']==1 and plan['settle']==.1 and
             plan['rounds']==ROUNDS and plan['seed']==2026 and plan['cases']==cases(env['server'],env['client'])+dataset_cases(plan),
@@ -156,7 +203,7 @@ def validate(plan):
     for engine in plan['engines'].values():
         if 'thread_policy' in plan:
             require(plan['thread_policy']==tuning.POLICY,'unexpected tuning policy')
-            tuning.validate(engine,timed.tiers(len(env['server'])))
+            tuning.validate(engine,tiers(len(env['server'])))
         require(all(re.fullmatch('[a-f0-9]{64}',engine[k]) for k in ('sha256','launch_sha256')),
                 'invalid build fingerprint')
         if engine.get('origin'):
@@ -291,6 +338,8 @@ def ingest(folder, records, by_source):
 def compatible(plan,baseline):
     require(all(plan[k]==baseline[k] for k in ('environment','cases','client_sha256','driver')),
             'incompatible incremental cohorts')
+    if 'core_groups' in plan and 'core_groups' in baseline:
+        require(plan['core_groups']==baseline['core_groups'],'incompatible SMT topology')
     if any(c['family']=='dataset' for c in plan['cases']):
         a,b=plan['dataset'],baseline['dataset']
         require(a['driver']==b['driver'] and a['facts']['l3']==b['facts']['l3'],
@@ -398,10 +447,14 @@ def describe(out):
         replace(out/'index.html',old,new)
     replace(resp/'analysis.html','19 workload and vCPU combinations','shared workload and vCPU combinations')
     replace(resp/'analysis.html','19 个负载与核数组合','所有共同支持的负载与核数组合')
+    levels=' / '.join(map(str,tiers(len(env['server']))))
+    threads=cases(env['server'],env['client'])[0]['threads']
     methods=resp/'methods.html'
     methods.write_text(f"""<section data-page="methods"><h2 data-en="Methods">测试方法</h2><p>{header}</p>
 <p data-en="Measurements from independent instances of the same specification.">采用同规格独立实例执行。</p>
 <p data-en="Server / client vCPU">服务端 / 客户端 vCPU</p>{len(env['server'])} / {len(env['client'])}
+<p data-en="Server tiers (vCPU) · {levels}">服务端档位（vCPU）· {levels}</p>
+<p data-en="The 128-connection memtier workloads use {threads} workers. Server and client use separate physical cores as reported by Linux.">128 连接的 memtier 负载使用 {threads} 个工作线程。服务端和客户端按 Linux 报告的物理核隔离。</p>
 <p data-en="Each case uses 12 rounds, 1 s warmup, 0.1 s settle and 2 s measurement. Controls are excluded.">
 每项 12 轮，预热 1 秒，间隔 0.1 秒，测量 2 秒。重复对照不进入中位数。</p>
 <p data-en="Base cases use memtier. Extended cases use 128 independent RESP2 connections, one outstanding request per connection, and validate each reply. Only scored commands count toward throughput and latency. Elapsed time includes maintenance commands.">

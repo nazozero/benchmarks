@@ -36,7 +36,7 @@ cd benchmarks/nazo-state
 bash run-eight.sh --incremental
 ```
 
-先检查预览结果。归档测试使用 48 vCPU，服务端分配 16 vCPU，客户端分配 32 vCPU。该配置下共有 **19 项基础场景、21 项命令场景和最多 6 项数据集对照场景**。可用核心较少时，核数档位会相应减少。
+先检查预览结果。归档测试使用 48 vCPU，服务端分配 16 vCPU，客户端分配 32 vCPU。该配置下共有 **19 项基础场景、21 项命令场景和最多 6 项数据集对照场景**。增量模式按 Linux CPU 亲和性、SMT 拓扑和 cgroup 配额自动分配。64 个可用逻辑 CPU、每核双线程时按 24 + 40 分配。GET 和 MIX 在 1、4、8、16、24 vCPU 档运行，其余场景使用最大档。含六项数据集对照时共有 48 项。客户端可用 40 个逻辑 CPU，128 连接的 memtier 场景使用 32 个工作线程。
 
 ```bash
 bash run-eight.sh --incremental --run ./runs/batch-01

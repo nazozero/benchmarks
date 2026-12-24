@@ -26,25 +26,22 @@ from measure import require, window
 from suite import digest
 
 
-def resources():
-    """Match the archived 16+32 logical CPU envelope without crossing SMT siblings."""
-    allowed=sorted(os.sched_getaffinity(0))
+def core_groups():
     siblings={}
-    for i in allowed:
+    for i in sorted(os.sched_getaffinity(0)):
         group=Path(f'/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list').read_text().strip()
+        require(group,'missing SMT topology')
         siblings.setdefault(group,[]).append(i)
-    caps=[int(q)//int(p) for q,p in (v.split() for v in timed.quotas().values()) if q!='max']
-    budget=min([len(allowed),*caps])
     groups=list(siblings.values())
-    def spread(gs):
-        return [g[j] for j in range(max(map(len,gs))) for g in gs if j<len(g)]
-    require(budget>=2 and len(groups)>=2,'need separate server and client cores')
-    target=min(16,budget//(3 if budget>=48 else 2))
-    split=max(i for i in range(1,len(groups)) if sum(map(len,groups[:i]))<=target or i==1)
-    server=spread(groups[:split])[:target]
-    client=spread(groups[split:])[:min(32,budget-len(server))]
-    require(len(client)>=len(server),'insufficient client resources')
-    return dict(server_cpus=server,client_cpus=client)
+    require(groups,'empty CPU affinity')
+    return groups
+
+
+def resources(groups):
+    limits=timed.quotas()
+    require(limits or next(timed.cpu_groups())==Path('/sys/fs/cgroup') and
+            Path('/sys/fs/cgroup/cgroup.controllers').exists(),'unknown CPU quota')
+    return inc.layout(groups,limits.values())
 
 
 def make_plan(cfg,env,driver):
@@ -67,7 +64,8 @@ def compile_client(folder, source=extended.RUST):
 
 
 def verify_runtime(cfg,plan):
-    require(resources()==dict(server_cpus=cfg['server_cpus'],client_cpus=cfg['client_cpus'])
+    groups=core_groups()
+    require(groups==plan['core_groups'] and resources(groups)==dict(server_cpus=cfg['server_cpus'],client_cpus=cfg['client_cpus'])
             and bench.host(cfg['client_cpus']+cfg['server_cpus'])==cfg['host'],'machine changed')
     current=hardware.collect(cfg)
     current['before']=hardware.snapshot()
@@ -214,6 +212,7 @@ def restore_tuning(plan,cfg,plans):
             old=prior['engines'].get(name,{})
             if (prior.get('thread_policy')==tuning.POLICY and 'tuning' in old
                 and all(prior[k]==plan[k] for k in ('environment','client_sha256','contract'))
+                and prior.get('core_groups',plan.get('core_groups'))==plan.get('core_groups')
                 and all(old[k]==e[k] for k in ('launch_sha256','sha256','project'))):
                 e['tuning']=old['tuning']
                 break
@@ -250,7 +249,7 @@ def split_services(cfg,plan,records,calibrate,archive):
     for n in names:
         base=mean(samples[n]) if n in samples else 4.7
         trials=sum(len(list(tuning.schedule(tuning.kind(cfg['engines'][n]),k)))
-                   for k in timed.tiers(len(cfg['server_cpus']))) if n in calibrate else 0
+                   for k in inc.tiers(len(cfg['server_cpus']))) if n in calibrate else 0
         costs[n]=base*trials
         for c in plan['cases']:
             if n in calibrate or n in pending.get(c['name'],[]):
@@ -291,14 +290,17 @@ def execute(args,cfg,missing):
         inputs=list({digest(p/'COMPLETE.json'):p for p in inputs}.values())
         by_source={h:records.copy() for h in measurements.BATCHES.values()}
         previous_plans=[inc.ingest(folder,records,by_source)[0] for folder in inputs]
-        cfg.update(resources(),warmup=1,settle=.1)
+        groups=core_groups()
+        cfg.update(resources(groups),warmup=1,settle=.1)
         cfg['host']=bench.host(cfg['server_cpus']+cfg['client_cpus'])
         executable,driver=compile_client(temp)
         cfg['cycle_client']=str(executable)
         machine=hardware.collect(cfg)
         machine['before']=hardware.snapshot()
         plan=make_plan(cfg,inc.environment(machine),driver)
-        plan['machine']=machine
+        plan.update(machine=machine,core_groups=groups)
+        levels=inc.tiers(len(machine['server']))
+        print('Server/client vCPU:',len(machine['server']),len(machine['client']),'tiers:',levels,file=sys.stderr)
         prep,plan['preparation']=compile_client(temp,prepare.RUST)
         cfg.update(prep_client=str(prep),prep_cache={})
         facts=datasets.capture(machine)
@@ -322,8 +324,9 @@ def execute(args,cfg,missing):
             for n in calibrate:
                 summary[n]={'calibration_required':True,'candidates':{
                     k:tuning.candidates(tuning.kind(plan['engines'][n]),k)
-                    for k in timed.tiers(len(cfg['server_cpus']))}}
-            print(json.dumps(dict(services=summary,environment=plan['environment'],
+                    for k in levels}}
+            print(json.dumps(dict(services=summary,environment=plan['environment'],tiers=levels,
+                                  memtier_threads=plan['cases'][0]['threads'],
                                   windows=None if calibrate else sum(1 for _ in inc.windows(plan))),indent=2))
             return
         root=args.run.resolve()
@@ -334,7 +337,7 @@ def execute(args,cfg,missing):
             marker=root/'INCOMPLETE'
             marker.touch()
             verify_runtime(cfg,plan)
-            tuning.calibrate(cfg,plan['engines'],root/'thread-calibration',window)
+            tuning.calibrate(cfg,plan['engines'],root/'thread-calibration',window,levels=levels)
             plan['thread_policy']=tuning.POLICY
             summary=select(plan,records)
             print(json.dumps(dict(services=summary,windows=sum(1 for _ in inc.windows(plan)))),flush=True)

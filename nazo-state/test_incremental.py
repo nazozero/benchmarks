@@ -54,6 +54,47 @@ def fake_proof(case,meta,i):
 
 
 class Matrix(unittest.TestCase):
+    def test_dynamic_layout(self):
+        for budget,target in [(16,8),(24,8),(32,12),(48,16),(64,24),(96,32),(128,48),(256,96)]:
+            for width in (1,2):
+                groups=[list(range(i,budget,budget//width)) for i in range(budget//width)]
+                result=inc.layout(groups,['max 100000'])
+                server,client=result['server_cpus'],result['client_cpus']
+                self.assertEqual((len(server),len(client)),(target,budget-target))
+                self.assertTrue(all(not(set(g)&set(server) and set(g)&set(client)) for g in groups))
+                cases=inc.cases(server,client)
+                self.assertEqual(sorted({c['cores'] for c in cases}),inc.tiers(target))
+                for c in cases:
+                    if 'args' in c:
+                        self.assertEqual(c['threads']*int(c['args'][3]),1 if '-c1-' in c['name'] else 128)
+                        self.assertLessEqual(c['threads'],len(client))
+                if budget==64:
+                    self.assertEqual(inc.tiers(target),[1,4,8,16,24])
+                    self.assertEqual(len(cases),42)
+                    self.assertEqual(cases[0]['threads'],32)
+                if budget==96:
+                    self.assertEqual(cases[0]['threads'],64)
+
+    def test_irregular_smt_and_quota(self):
+        groups=[[2,50],[4],[6,54],[8,56],[9,57]]
+        result=inc.layout(groups,['max 100','790 100','850 100'])
+        self.assertEqual(result,dict(server_cpus=[2,4,50],client_cpus=[6,8,9,54]))
+        self.assertEqual(inc.layout([[0,4],[2,6]],['200 100']),dict(server_cpus=[0],client_cpus=[2]))
+        for bad in ([[1,2]],[[1,2],[2,3]],[[1],[]]):
+            with self.assertRaises(ValueError):
+                inc.layout(bad,[])
+        with self.assertRaises(ValueError):
+            inc.layout(groups,['199 100'])
+
+    @unittest.skipUnless(hasattr(os,'sched_getaffinity'),'Linux affinity')
+    def test_host_core_isolation(self):
+        groups=incremental.core_groups()
+        self.assertEqual(sorted(i for g in groups for i in g),sorted(os.sched_getaffinity(0)))
+        if len(groups)>=2:
+            layout=incremental.resources(groups)
+            a,b=map(set,(layout['server_cpus'],layout['client_cpus']))
+            self.assertTrue(all(not(a.intersection(g) and b.intersection(g)) for g in groups))
+
     def test_linux_dataset_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -378,6 +419,32 @@ class Replay(unittest.TestCase):
         reuse,pending=inc.select(p,records)
         self.assertEqual((len(reuse),len(pending)),(40,6))
         p['dataset']['sizes']['large']*=2
+        with self.assertRaises(ValueError):
+            inc.validate(p)
+
+    def test_topology_replay_and_expanded_calibration(self):
+        p=self.p
+        p['core_groups']=[[i,i+1] for i in range(0,48,2)]
+        inc.validate(p)
+        self.assertEqual(sum(map(len,inc.select(p,self.records)[0].values())),152)
+        groups=[[i,i+1] for i in range(0,64,2)]
+        p['core_groups']=groups
+        cfg,_=auto.config({n:n for n in p['engines']})
+        cfg.update(inc.layout(groups,[]))
+        p['machine'].update(physical=32,logical=64,allowed=64,effective=64,
+                            server=cfg['server_cpus'],client=cfg['client_cpus'])
+        p['environment']=inc.environment(p['machine'])
+        p['cases']=inc.cases(cfg['server_cpus'],cfg['client_cpus'])
+        def fake(plan,engine,case,path):
+            self.assertEqual(len(plan['server_cpus']),case['cores'])
+            bench.write(path/'measure.json',{'ALL STATS':{'Totals':{'Ops/sec':1000}}})
+        with tempfile.TemporaryDirectory() as tmp:
+            tuning.calibrate(cfg,p['engines'],Path(tmp),fake,levels=inc.tiers(24))
+        p['thread_policy']=tuning.POLICY
+        incremental.select(p,self.records)
+        self.assertFalse(p['reuse'])
+        self.assertEqual(set(p['engines']['redis']['tuning']['tiers']),{'1','4','8','16','24'})
+        groups[0][1],groups[-1][1]=groups[-1][1],groups[0][1]
         with self.assertRaises(ValueError):
             inc.validate(p)
 

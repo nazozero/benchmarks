@@ -98,10 +98,10 @@ def validate(engine,limits):
         require(row['selected']==choose(project,n,row['trials']),'thread selection mismatch')
 
 
-def calibrate(cfg,engines,folder,window):
+def calibrate(cfg,engines,folder,window, *, levels=None):
     from two_hour import workloads,tiers
-    limits=tiers(len(cfg['server_cpus']))
-    cases=workloads(cfg)
+    limits=tiers(len(cfg['server_cpus'])) if levels is None else levels
+    cases=workloads(cfg,levels=limits)
     for name,engine in engines.items():
         target=cfg['engines'][name]
         project=kind(target)

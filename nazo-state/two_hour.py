@@ -70,7 +70,7 @@ def tiers(maximum):
     return sorted({n for n in (1, 4, 8, maximum) if n <= maximum})
 
 
-def workloads(plan):
+def workloads(plan, *, levels=None):
     maximum = len(plan['server_cpus'])
     threads = max(t for t in (1, 2, 4, 8, 16, 32, 64) if t <= len(plan['client_cpus']))
     cases = []
@@ -83,7 +83,7 @@ def workloads(plan):
         row.update(cores=cores, name=f"cpu{cores}-{row['name']}")
         cases.append(row)
 
-    for n in tiers(maximum):
+    for n in (tiers(maximum) if levels is None else levels):
         add(local('get', 'kv', 64, 16, 64, 8192, 2), n)
         add(local('mix', 'kv', 64, 1, 256, 8192, 2), n)
     add(local('get', 'kv', 1, 1, 64, 8192, 2), maximum)

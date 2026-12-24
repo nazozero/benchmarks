@@ -36,7 +36,7 @@ cd benchmarks/nazo-state
 bash run-eight.sh --incremental
 ```
 
-Check the preview before starting. The archived 48-vCPU configuration assigns 16 vCPUs to the server and 32 to the client. It has **19 base scenarios, 21 command scenarios and up to 6 working-set scenarios**. Smaller machines may have fewer CPU tiers.
+Check the preview before starting. The archived 48-vCPU configuration assigns 16 vCPUs to the server and 32 to the client. It has **19 base scenarios, 21 command scenarios and up to 6 working-set scenarios**. The incremental runner sizes the CPU pools from Linux affinity, SMT topology and cgroup limits. With 64 usable logical CPUs and two threads per core it assigns 24 to the server and 40 to the client. GET and MIX run at 1, 4, 8, 16 and 24 vCPUs. Other scenarios use the maximum. With all six dataset cases this gives 48 scenarios. The 128-connection memtier cases use 32 workers on this layout. A CPU pool is an affinity budget, not a worker count.
 
 ```bash
 bash run-eight.sh --incremental --run ./runs/batch-01
