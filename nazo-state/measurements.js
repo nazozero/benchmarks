@@ -186,10 +186,11 @@ function plot(svg, points, selected, say) {
 
 
 export function mount(section,rows){
-  const select=section.querySelector('select'), svg=section.querySelector('svg');
-  const cases=[...new Set(rows.map(r=>r.case))];
-  const common=cases.filter(c=>!rows.some(r=>r.case===c && r.status==='unsupported'));
-  const composite=rows.filter(r=>common.includes(r.case));
+  const select=section.querySelector('select:not([data-mode])'), svg=section.querySelector('svg');
+  const mode=section.querySelector('[data-mode]');
+  const memory=rows;
+  const persistent=JSON.parse(section.querySelector('[data-persistent]')?.dataset.persistent||'{}');
+  let cases,common,composite;
   for(const row of rows) if(!Object.hasOwn(names,row.db)) names[row.db]=row.db;
   let points, say;
   function draw(){
@@ -236,12 +237,19 @@ export function mount(section,rows){
   }
   section.renderMetrics=translate=>{
     say=translate;
-    const current=select.value;
+    const versions=new Map(memory.map(r=>[r.db,r.version]));
+    rows=mode && mode.value!=='memory'?persistent[mode.value].map(r=>({...r,version:versions.get(r.db)})):memory;
+    cases=[...new Set(rows.map(r=>r.case))];
+    const services=new Set(rows.map(r=>r.db));
+    common=cases.filter(c=>rows.filter(r=>r.case===c && r.status!=='unsupported').length===services.size);
+    composite=rows.filter(r=>common.includes(r.case));
+    const current=cases.includes(select.value)?select.value:'';
     select.replaceChildren(new Option(say('综合前沿 · 共同支持 '+common.length+' 项','Composite · '+common.length+' shared scenarios'),''),
-      ...cases.map(id=>new Option(workload(id,say),id)));
+      ...cases.map(id=>new Option(rows===memory?workload(id,say):id,id)));
     select.value=current;
     draw();
   };
+  if(mode)mode.onchange=()=>section.renderMetrics(say);
   const switches=section.querySelectorAll('[data-scale]');
   for(const button of switches) button.onclick=()=>{
     for(const option of switches) option.setAttribute('aria-pressed',String(option===button));

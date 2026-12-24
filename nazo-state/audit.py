@@ -53,7 +53,7 @@ def sanitize(row, raw, warm):
         return {'ALL STATS':clean,'configuration':pick(data.get('configuration',{}),
                                                         'ratio key_pattern expiry_range')}
     receipt = pick(row,'case round position arm verified completed cpu_ns wall samples hz expiry server_threads_selected server_threads_reported '
-                       'config_before config_after runtime_before runtime_after changed_keys bulk started_ns ended_ns')
+                       'persistence confirmation config_before config_after runtime_before runtime_after changed_keys bulk started_ns ended_ns')
     ids = {}
     times = row['thread_samples']
     receipt['thread_samples'] = [[stamp-times[0][0],{str(ids.setdefault(tid,len(ids))):v

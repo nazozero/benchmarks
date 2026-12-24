@@ -79,7 +79,10 @@ def main():
     parser.add_argument('--history', type=Path, help='local gh-pages checkout or resp/measurements directory')
     parser.add_argument('--previous', type=Path, action='append', default=[], help='completed incremental run')
     parser.add_argument('--split',type=Path,help='preview and write two balanced --services files')
+    parser.add_argument('--fixed',action='store_true',help='full single-service fleet member')
     args = parser.parse_args()
+    if args.fixed and (not args.incremental or args.split or args.previous or args.services or len(args.preset or [])!=1):
+        parser.error('--fixed requires --incremental and one --preset service')
     if args.split and (not args.incremental or args.run):
         parser.error('--split requires an incremental preview')
     if args.incremental:
@@ -102,6 +105,8 @@ def main():
         parser.error('no preset executables found in PATH; specify --services or --preset')
     if args.incremental:
         import incremental
+        if args.fixed:
+            cfg['disk']=str(Path.cwd())
         incremental.execute(args,cfg,missing)
         return
     cfg.update(timed.discover())

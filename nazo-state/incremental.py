@@ -16,6 +16,7 @@ import evidence
 import datasets
 import extended
 import hardware
+import fleet
 import increments as inc
 import measurements
 import pages
@@ -136,6 +137,8 @@ def run(cfg,plan,root):
         item['row']['control']=meta['control']
         proofs.append(item)
         print(ident,meta['arm'],case['name'],'control' if meta['control'] else 'ok',flush=True)
+    if 'fleet' in plan:
+        proofs=dict(memory=proofs,additional=fleet.additional(cfg,plan,raw))
     ended=time.time_ns()
     verify_runtime(cfg,plan)
     require(plan['tool']==bench.source() and digest(extended.RUST)==plan['driver']['source'],'tool changed')
@@ -144,7 +147,11 @@ def run(cfg,plan,root):
     manifest=dict(kind='resp-increment-v1',after=hardware.snapshot(),started_ns=started,ended_ns=ended,
                   plan_sha256=digest(proof/'plan.json'),plan_time=digest(proof/'plan.tsr'),
                   observations_sha256=digest(proof/'observations.json'),raw_sha256=digest(raw/'SHA256.json'))
-    inc.summarize(plan,proofs,manifest,'preview')
+    if 'fleet' in plan:
+        fleet.analyze(plan,proofs['additional'],manifest,proofs['memory'][-1]['row']['ended_ns'])
+        inc.summarize(plan,proofs['memory'],manifest,'preview')
+    else:
+        inc.summarize(plan,proofs,manifest,'preview')
     bench.write(proof/'COMPLETE.json',manifest)
     signed(proof/'COMPLETE.json',private)
     return proof
@@ -172,7 +179,7 @@ def sources(folder):
             yield root/h
 
 
-def assemble(site,root,inputs,plan):
+def assemble(site,root,inputs,plan,active=None):
     """Only copy whitelisted evidence into a new site. Never modify an input checkout."""
     stage=root/'stage'
     stage.mkdir()
@@ -196,7 +203,7 @@ def assemble(site,root,inputs,plan):
             shutil.copyfile(batch/file,directory/file)
     if refs:
         bench.write(dst/'increments/index.json',refs)
-        bench.write(dst/'increments/active.json',{n:inc.cohort(plan,n) for n in plan['engines']})
+        bench.write(dst/'increments/active.json',active or {n:inc.cohort(plan,n) for n in plan['engines']})
     pages.build(stage,root/'site')
 
 
@@ -276,10 +283,10 @@ def execute(args,cfg,missing):
         site=find_site(args.history,temp)
         archive=site/'resp/measurements'
         records=inc.history(archive)
-        inputs=list(sources(archive))
+        inputs=[] if args.fixed else list(sources(archive))
         previous=list(args.previous)
         latest=(args.run.resolve().parent if args.run else Path.cwd())/'.resp-last-verified'
-        if not previous and latest.is_file():
+        if not args.fixed and not previous and latest.is_file():
             prior=latest.read_text(encoding='utf8').strip()
             if prior and Path(prior).is_dir():
                 previous.append(Path(prior))
@@ -310,6 +317,17 @@ def execute(args,cfg,missing):
                              bulk=datasets.bulk_settings(machine['client']))
         plan['cases'].extend(inc.dataset_cases(plan))
         print('Dataset sizing (bytes):', plan['dataset']['sizes'],file=sys.stderr)
+        inc.check_distinct(plan['cases'])
+        if args.fixed:
+            records={}
+            plan['cases']=[fleet.duration(c,3) for c in plan['cases']]
+            fleet.workloads(plan)
+            if not args.run:
+                print(json.dumps(dict(service=next(iter(plan['engines'])),tiers=levels,
+                    memory_cases=len(plan['cases']),memory_seconds=3,extra_modes=fleet.MODES[1:],
+                    persistence_cases=fleet.OPS,persistence_seconds=fleet.PERSIST_SECONDS,stability_seconds=fleet.STABILITY_SECONDS,
+                    baseline_tools=['fio','sysbench']),indent=2))
+                return
         calibrate=restore_tuning(plan,cfg,previous_plans)
         if args.split:
             parts=split_services(cfg,plan,records,calibrate,archive)
@@ -337,6 +355,13 @@ def execute(args,cfg,missing):
             marker=root/'INCOMPLETE'
             marker.touch()
             verify_runtime(cfg,plan)
+            if args.fixed:
+                preflight=json.loads(Path('preflight.json').read_bytes())
+                require(preflight['environment']==plan['environment'] and
+                        preflight['groups']==groups and preflight['client']==plan['client_sha256'] and
+                        preflight['devices']==machine['storage']['devices'],'host changed since preflight')
+                plan['fleet']=dict(preflight,policy=fleet.POLICY)
+                print('Host baseline',plan['fleet']['baseline'],flush=True)
             tuning.calibrate(cfg,plan['engines'],root/'thread-calibration',window,levels=levels)
             plan['thread_policy']=tuning.POLICY
             summary=select(plan,records)
@@ -351,7 +376,7 @@ def execute(args,cfg,missing):
             for c,saved in plan['reuse'].items():
                 require(all(displayed.get((n,c))==ref for n,ref in saved.items()),'stale result selection')
             marker.unlink()
-            if inputs:
+            if inputs and not args.fixed:
                 pointer=root/'latest.tmp'
                 pointer.write_text(str(root),encoding='utf8')
                 pointer.replace(latest)

@@ -9,7 +9,7 @@ from correctness.wire import Simple, ReplyError, pack, read
 from measure import require
 from suite import canonical, digest
 
-OPS = ('SET-NX-EX GETDEL MSET HSET HMGET HGETALL HINCRBY LPUSH RPOP LRANGE '
+OPS = ('SET-NX-EX GETDEL MSET HSET HMGET HGETALL HINCRBY LRANGE '
        'SADD SISMEMBER SINTER ZADD ZINCRBY ZRANGE ZREVRANK DEL EXPIRE leaderboard queue').split()
 RUST = Path(__file__).with_name('cycle.rs')
 VALUE = 'v'*64
@@ -63,16 +63,13 @@ def script(op, i):
             run(['HINCRBY',k,fields[0],1],100001)
             run(['HINCRBY',k,fields[0],-1],100000)
         checks.extend([(['HLEN',k],128),(['HGET',k,fields[0]],values[0].encode())])
-    elif op in ('LPUSH','RPOP','LRANGE','queue'):
+    elif op in ('LRANGE','queue'):
         put(['RPUSH',k,*([VALUE]*1024)],1024)
         if op=='LRANGE':
             run([op,k,0,31],[VALUE.encode()]*32)
-        elif op=='RPOP':
-            run([op,k],VALUE.encode())
-            run(['LPUSH',k,VALUE],1024,False)
         else:
             run(['LPUSH',k,VALUE],1025)
-            run(['RPOP',k],VALUE.encode(),op=='queue')
+            run(['RPOP',k],VALUE.encode())
         checks.extend([(['LLEN',k],1024),(['LINDEX',k,-1],VALUE.encode())])
     elif op in ('SADD','SISMEMBER','SINTER'):
         put(['SADD',k,*range(1024)],1024)

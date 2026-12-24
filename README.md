@@ -17,3 +17,5 @@ Reproducible benchmarks and correctness tests for RESP servers. Explore measured
 | Test embedded storage and recovery | [Embedded acceptance](nazo-state/acceptance/README.md) |
 
 The chart includes shared measurements regardless of whether a paired test finds a winner. The toolkit also includes new scenarios that will appear after measurement and verification.
+
+[Eight dedicated hosts and persistence testing](nazo-state/FLEET.md)

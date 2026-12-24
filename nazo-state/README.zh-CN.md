@@ -36,7 +36,7 @@ cd benchmarks/nazo-state
 bash run-eight.sh --incremental
 ```
 
-先检查预览结果。归档测试使用 48 vCPU，服务端分配 16 vCPU，客户端分配 32 vCPU。该配置下共有 **19 项基础场景、21 项命令场景和最多 6 项数据集对照场景**。增量模式按 Linux CPU 亲和性、SMT 拓扑和 cgroup 配额自动分配。64 个可用逻辑 CPU、每核双线程时按 24 + 40 分配。GET 和 MIX 在 1、4、8、16、24 vCPU 档运行，其余场景使用最大档。含六项数据集对照时共有 48 项。客户端可用 40 个逻辑 CPU，128 连接的 memtier 场景使用 32 个工作线程。
+先检查预览结果。归档测试使用 48 vCPU，服务端分配 16 vCPU，客户端分配 32 vCPU。该配置下共有 **19 项基础场景、19 项命令场景和最多 6 项数据集对照场景**。增量模式按 Linux CPU 亲和性、SMT 拓扑和 cgroup 配额自动分配。64 个可用逻辑 CPU、每核双线程时按 24 + 40 分配。GET 和 MIX 在 1、4、8、16、24 vCPU 档运行，其余场景使用最大档。含六项数据集对照时共有 46 项。客户端可用 40 个逻辑 CPU，128 连接的 memtier 场景使用 32 个工作线程。
 
 ```bash
 bash run-eight.sh --incremental --run ./runs/batch-01
@@ -52,7 +52,7 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory ./runs/batch-01/site
 - 双机时在装齐各库的机器上用 `bash run-eight.sh --incremental --split assignments` 预览分配。将生成的两份清单分别复制到对应机器，执行 `python3 -B auto.py --incremental --services assignments/services-1.json --run run-1`，第二台将两个 1 改为 2。两端使用相同历史和客户端构建。分配器依据归档耗时与待测项估算，未校准的库按全量重测，大组每窗口每 GiB 暂按额外 6 秒估算。每台只运行所分配的服务。
 - 每次复用一个完整的 12 轮场景。服务端二进制、启动参数、环境、客户端和负载定义均须匹配。只更新 nazo-state 二进制时，该库全部重测，其他条件未变的库继续复用。
 - GET、MIX（95% 读）和 HOT（Zipf，s=1）在最大核数档分别对照大小数据集，值均为 1 KiB。预览显示按服务端 L3 和可用内存调整后的载荷字节数或跳过原因。每个窗口额外耗时包括预填充和全量回读。
-- 基础矩阵使用 memtier，新增 21 项使用逐条校验响应的 RESP2 客户端。不支持的命令单列，综合图只计算各库共同支持的场景。
+- 队列场景合并统计 LPUSH 和 RPOP，综合计算只计一次。基础矩阵使用 memtier，新增 19 项使用逐条校验响应的 RESP2 客户端。不支持的命令单列，综合图只计算各库共同支持的场景。
 
 ### 自动校准服务端线程
 

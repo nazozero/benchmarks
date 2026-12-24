@@ -36,7 +36,7 @@ cd benchmarks/nazo-state
 bash run-eight.sh --incremental
 ```
 
-Check the preview before starting. The archived 48-vCPU configuration assigns 16 vCPUs to the server and 32 to the client. It has **19 base scenarios, 21 command scenarios and up to 6 working-set scenarios**. The incremental runner sizes the CPU pools from Linux affinity, SMT topology and cgroup limits. With 64 usable logical CPUs and two threads per core it assigns 24 to the server and 40 to the client. GET and MIX run at 1, 4, 8, 16 and 24 vCPUs. Other scenarios use the maximum. With all six dataset cases this gives 48 scenarios. The 128-connection memtier cases use 32 workers on this layout. A CPU pool is an affinity budget, not a worker count.
+Check the preview before starting. The archived 48-vCPU configuration assigns 16 vCPUs to the server and 32 to the client. It has **19 base scenarios, 19 command scenarios and up to 6 working-set scenarios**. The incremental runner sizes the CPU pools from Linux affinity, SMT topology and cgroup limits. With 64 usable logical CPUs and two threads per core it assigns 24 to the server and 40 to the client. GET and MIX run at 1, 4, 8, 16 and 24 vCPUs. Other scenarios use the maximum. With all six dataset cases this gives 46 scenarios. The 128-connection memtier cases use 32 workers on this layout. A CPU pool is an affinity budget, not a worker count.
 
 ```bash
 bash run-eight.sh --incremental --run ./runs/batch-01
@@ -52,7 +52,7 @@ Open [the local report](http://127.0.0.1:8000/resp/). Serve only `site/`. Keep `
 - For two matching hosts, preview with `bash run-eight.sh --incremental --split assignments` on a machine with all binaries. Copy the two generated manifests to their respective hosts and run `python3 -B auto.py --incremental --services assignments/services-1.json --run run-1` (use 2 on host two). The split estimates costs from archive timings and pending cases, assuming a full refresh for uncalibrated services and 6 extra seconds per GiB per large window. Use the same history and client builds. Each host runs only its assigned services.
 - Reuse requires a complete 12-round scenario with matching server binary, launch arguments, environment, client and workload. Changing only the nazo-state binary schedules all its scenarios again. Other matching servers keep their results.
 - GET, MIX (95% reads) and HOT (Zipf, s=1) each compare small and large keyspaces with 1 KiB values at the maximum CPU tier. The preview reports payload sizes in bytes or a skip reason. The 1 GiB target scales with server L3 and available memory. Budget extra time for loading and verifying every key in each window.
-- The base matrix uses memtier. The 21 additional scenarios use a RESP2 client that checks each reply. Unsupported commands are listed separately. Only shared scenarios enter the composite.
+- The base matrix uses memtier. The queue cycle scores LPUSH and RPOP together and receives one weight. The 19 additional scenarios use a RESP2 client that checks each reply. Unsupported commands are listed separately. Only shared scenarios enter the composite.
 
 ### Automatic server thread calibration
 

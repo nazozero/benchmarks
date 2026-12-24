@@ -69,6 +69,26 @@ def layout(groups,quotas):
     return dict(server_cpus=server,client_cpus=client)
 
 
+def check_distinct(cases):
+    # One vote per executed workload. Compare repeated cycles independent of
+    # starting position and which replies are included in the histogram.
+    seen={}
+    for c in cases:
+        if c['family']=='extended':
+            spec=extended.definition(c['op'])
+            commands=[cmd for cmd,_,_ in spec['cycle']]
+            workload=['cycle',sorted(cmd for cmd,_ in spec['setup']),
+                      min(commands[i:]+commands[:i] for i in range(len(commands)))]
+        elif c['family']=='dataset':
+            workload=['dataset',c['commands'],c['distribution'],c['value_bytes'],c['seed']]
+        else:
+            workload=['memtier',c['args'],c['preload']]
+        signature=fingerprint([c['cores'],c['threads'],c['pipeline'],c['keys'],workload])
+        if signature in seen:
+            raise ValueError('duplicate workload: '+seen[signature]+' / '+c['name'])
+        seen[signature]=c['name']
+
+
 def cases(server, client):
     threads = max(t for t in (1,2,4,8,16,32,64,128) if t<=len(client))
     base = timed.workloads(dict(server_cpus=server,client_cpus=client),levels=tiers(len(server)))
@@ -107,7 +127,7 @@ def key(plan, name, case):
         env=dict(env,core_groups=plan['core_groups'])
     return fingerprint([name,e['sha256'],e['launch_sha256'],e.get('project'),env,
                         plan['contract'],plan['seed'],plan['rounds'],plan['warmup'],plan['settle'],
-                        client,case,*tuning.identity(e,case['cores'])])
+                        client,{k:v for k,v in case.items() if k!='name'},*tuning.identity(e,case['cores'])])
 
 
 def history(folder):
@@ -126,6 +146,7 @@ def history(folder):
 
 
 def select(plan, records):
+    check_distinct(plan['cases'])
     reuse, pending = {}, {}
     for case in plan['cases']:
         c=case['name']
@@ -182,6 +203,23 @@ def windows(plan):
                 yield f'{r+1:03}-{j:03}-{k:02}',case,dict(arm=name,case=c,round=r+1,position=k+1,control=control)
 
 
+def matrix(plan):
+    env=plan['environment']
+    result=cases(env['server'],env['client'])+dataset_cases(plan)
+    check_distinct(result)
+    if 'fleet' in plan:
+        import fleet
+        require(re.fullmatch('[a-f0-9]{64}',plan['fleet']['campaign']) and
+                plan['fleet']['policy']==fleet.POLICY and len(plan['engines'])==1 and
+                plan.get('controls')==SAMPLED and not plan.get('reuse'),'invalid fixed assignment')
+        fleet.validate_baseline(plan['fleet']['baseline'])
+        require(plan['fleet']['environment']==env and plan['fleet']['groups']==plan['core_groups']
+                and plan['fleet']['client']==plan['client_sha256']
+                and plan['fleet']['devices']==plan['machine']['storage']['devices'],'inconsistent fleet facts')
+        result=[fleet.duration(c,3) for c in result]
+    return result
+
+
 def validate(plan):
     require(plan.get('controls') in (None,SAMPLED),'unexpected controls')
     env=plan['environment']
@@ -195,7 +233,7 @@ def validate(plan):
                 'CPU allocation inconsistent with physical topology')
     require(plan['client_busy_limit_pct']==evidence.CLIENT_BUSY_LIMIT,'unexpected client threshold')
     require(plan['contract']=='memory' and plan['warmup']==1 and plan['settle']==.1 and
-            plan['rounds']==ROUNDS and plan['seed']==2026 and plan['cases']==cases(env['server'],env['client'])+dataset_cases(plan),
+            plan['rounds']==ROUNDS and plan['seed']==2026 and plan['cases']==matrix(plan),
             'noncanonical matrix')
     require(env['server'] and env['client'] and len(set(env['server']+env['client']))==
             len(env['server'])+len(env['client']), 'overlapping CPUs')
@@ -294,7 +332,12 @@ def verify_batch(folder):
     end=attest.verify_time(folder/'COMPLETE.json')
     require(start<=end and int(start)*10**9<=m['started_ns']<=m['ended_ns']<(int(end)+1)*10**9,
             'invalid timestamp interval')
-    rows=summarize(plan,json.loads((folder/'observations.json').read_bytes()),m,digest(folder/'COMPLETE.json'))
+    data=json.loads((folder/'observations.json').read_bytes())
+    if 'fleet' in plan:
+        import fleet
+        plan['_results']=fleet.analyze(plan,data['additional'],m,data['memory'][-1]['row']['ended_ns'])
+        data=data['memory']
+    rows=summarize(plan,data,m,digest(folder/'COMPLETE.json'))
     return plan,rows
 
 
@@ -305,10 +348,10 @@ def merge(plan,records):
         for case in plan['cases']:
             c=case['name']
             row=records.get(key(plan,name,case))
-            require(row is not None and row['case']==c and row['db']==name,'missing or incompatible cell')
+            require(row is not None and row['db']==name,'missing or incompatible cell')
             ref=plan['reuse'].get(c,{}).get(name)
             require(ref is None or (row['source']==ref and row['status']=='measured'),'wrong reuse source')
-            rows.append(row)
+            rows.append(dict(row,case=c))
     return rows
 
 
@@ -336,6 +379,11 @@ def ingest(folder, records, by_source):
 
 
 def compatible(plan,baseline):
+    if 'fleet' in plan or 'fleet' in baseline:
+        require('fleet' in plan and 'fleet' in baseline and
+                plan.get('preparation')==baseline.get('preparation') and
+                all(plan['fleet'][k]==baseline['fleet'][k] for k in ('rust','devices','policy')),
+                'incompatible fixed-host plans')
     require(all(plan[k]==baseline[k] for k in ('environment','cases','client_sha256','driver')),
             'incompatible incremental cohorts')
     if 'core_groups' in plan and 'core_groups' in baseline:
@@ -375,6 +423,9 @@ def replay(src,dst):
     write(dst/'increments/index.json',refs)
     baseline=next(reversed(latest.values()))[0]
     rows=[]
+    if 'fleet' in baseline:
+        import fleet
+        fleet.report(dst,{name:p for name,(p,_) in latest.items()})
     for name,(plan,cells) in sorted(latest.items()):
         compatible(plan,baseline)
         rows.extend(cells)
@@ -447,6 +498,7 @@ def describe(out):
         replace(out/'index.html',old,new)
     replace(resp/'analysis.html','19 workload and vCPU combinations','shared workload and vCPU combinations')
     replace(resp/'analysis.html','19 个负载与核数组合','所有共同支持的负载与核数组合')
+    seconds=3 if (folder/'fleet.json').exists() else 2
     levels=' / '.join(map(str,tiers(len(env['server']))))
     threads=cases(env['server'],env['client'])[0]['threads']
     methods=resp/'methods.html'
@@ -455,8 +507,8 @@ def describe(out):
 <p data-en="Server / client vCPU">服务端 / 客户端 vCPU</p>{len(env['server'])} / {len(env['client'])}
 <p data-en="Server tiers (vCPU) · {levels}">服务端档位（vCPU）· {levels}</p>
 <p data-en="The 128-connection memtier workloads use {threads} workers. Server and client use separate physical cores as reported by Linux.">128 连接的 memtier 负载使用 {threads} 个工作线程。服务端和客户端按 Linux 报告的物理核隔离。</p>
-<p data-en="Each case uses 12 rounds, 1 s warmup, 0.1 s settle and 2 s measurement. Controls are excluded.">
-每项 12 轮，预热 1 秒，间隔 0.1 秒，测量 2 秒。重复对照不进入中位数。</p>
+<p data-en="Each case uses 12 rounds, 1 s warmup, 0.1 s settle and {seconds} s measurement. Controls are excluded.">
+每项 12 轮，预热 1 秒，间隔 0.1 秒，测量 {seconds} 秒。重复对照不进入中位数。</p>
 <p data-en="Base cases use memtier. Extended cases use 128 independent RESP2 connections, one outstanding request per connection, and validate each reply. Only scored commands count toward throughput and latency. Elapsed time includes maintenance commands.">
 基础场景使用 memtier。扩展场景使用 128 条独立 RESP2 连接，各连接同时仅有一个在途请求，逐条校验响应。辅助操作耗时计入总时间，不计入请求数和延迟分位数。</p>
 <p data-en="Each CPU tier uses one frozen server thread setting across all scored workloads. The signed plan records calibration trials and selected counts.">每个核数档的所有正式负载共用同一套服务端线程设置。签名计划记录各次校准和选择结果。</p>
@@ -470,4 +522,7 @@ def describe(out):
             return ' '.join(str(v) if len(str(v))<24 else f'[{len(v)} B]' for v in step[0]).replace('bench-000','key')
         extra+='<tr><th>'+op+'</th><td>'+escape(' → '.join(label(s) for s in cycle))+'</td><td>'+escape(' / '.join(s[0][0] for s in cycle if s[2]))+'</td></tr>'
     replace(resp/'workloads.html','</section>', extra+'</tbody></table></div></section>')
+    if (folder/'fleet.json').exists():
+        import fleet
+        fleet.render(resp)
     return evidence

@@ -70,7 +70,7 @@ class Matrix(unittest.TestCase):
                         self.assertLessEqual(c['threads'],len(client))
                 if budget==64:
                     self.assertEqual(inc.tiers(target),[1,4,8,16,24])
-                    self.assertEqual(len(cases),42)
+                    self.assertEqual(len(cases),40)
                     self.assertEqual(cases[0]['threads'],32)
                 if budget==96:
                     self.assertEqual(cases[0]['threads'],64)
@@ -142,9 +142,25 @@ class Matrix(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     datasets.verify_changes(c,20,0)
 
+    def test_distinct_workloads(self):
+        cases=inc.cases(list(range(16)),list(range(16,48)))+datasets.workloads(16,dict(small=4<<20,large=1<<30))
+        inc.check_distinct(cases)
+        for family in ('kv','extended','dataset'):
+            case=next(c for c in cases if c['family']==family)
+            with self.assertRaisesRegex(ValueError,'duplicate workload'):
+                inc.check_distinct([case,dict(case,name='renamed')])
+        queue=next(c for c in cases if c.get('op')=='queue')
+        spec=extended.definition('queue')
+        reverse=copy.deepcopy(spec)
+        reverse['cycle'].reverse()
+        reverse['cycle'][1][-1]=False
+        with patch('extended.definition',side_effect=[spec,reverse]):
+            with self.assertRaisesRegex(ValueError,'duplicate workload'):
+                inc.check_distinct([queue,dict(queue,name='pop-only',op='RPOP')])
+
     def test_extended(self):
         cases=extended.workloads(16,128)
-        self.assertEqual(len(set(c['name'] for c in cases)),21)
+        self.assertEqual(len(set(c['name'] for c in cases)),19)
         for case in cases:
             op=case['op']
             self.assertEqual(case['cores'],16)
@@ -175,7 +191,7 @@ class Matrix(unittest.TestCase):
         plan['pending']={c['name']:['demo'] for c in plan['cases']}
         with tempfile.TemporaryDirectory() as folder, patch('incremental.window',return_value=None) as launch:
             incremental.probe(cfg,plan,Path(folder))
-            self.assertEqual(launch.call_count,21)
+            self.assertEqual(launch.call_count,19)
             self.assertEqual(launch.call_args.args[1]['sha256'],digest(__file__))
 
     def test_probes(self):
@@ -290,13 +306,19 @@ class Replay(unittest.TestCase):
 
     def test_original(self):
         self.assertEqual(len(self.records),152)
-        self.assertEqual(len(self.p['cases']),40)
-        self.assertEqual(len(self.p['pending']),21)
+        self.assertEqual(len(self.p['cases']),38)
+        self.assertEqual(len(self.p['pending']),19)
         self.assertEqual(sum(map(len,self.p['reuse'].values())),152)
         for n,e in self.p['engines'].items():
             self.assertEqual(e['launch_sha256'],inc.fingerprint(auto.COMMANDS[n][1]))
         inc.validate(self.p)
-        self.assertEqual(sum(not x['control'] for _,_,x in inc.windows(self.p)),8*21*12)
+        self.assertEqual(sum(not x['control'] for _,_,x in inc.windows(self.p)),8*19*12)
+
+    def test_display_name_does_not_force_retest(self):
+        case=self.p['cases'][0]
+        renamed=dict(case,name='renamed')
+        self.assertEqual(inc.key(self.p,'redis',case),inc.key(self.p,'redis',renamed))
+        self.assertIn('redis',inc.select(dict(self.p,cases=[renamed]),self.records)[0]['renamed'])
 
     def test_invalidations(self):
         for k in ('sha256','launch_sha256'):
@@ -304,8 +326,8 @@ class Replay(unittest.TestCase):
             p['engines']['nazo'][k]='1'*64
             reuse,pending=inc.select(p,self.records)
             self.assertEqual(sum(map(len,reuse.values())),133)
-            self.assertEqual(sum('nazo' in rows for rows in pending.values()),40)
-            self.assertEqual(sum('redis' in rows for rows in pending.values()),21)
+            self.assertEqual(sum('nazo' in rows for rows in pending.values()),38)
+            self.assertEqual(sum('redis' in rows for rows in pending.values()),19)
         for field,value in [('client_sha256','other'),('environment',{}),('warmup',2)]:
             self.assertFalse(inc.select(dict(self.p,**{field:value}),self.records)[0])
         p=copy.deepcopy(self.p)
@@ -373,9 +395,9 @@ class Replay(unittest.TestCase):
             proofs.append(proof)
         m=dict(started_ns=0,ended_ns=len(proofs)*4*10**9)
         fresh=inc.summarize(p,proofs,m,'test')
-        self.assertEqual(len(fresh),187)
+        self.assertEqual(len(fresh),171)
         merged=inc.merge(p,{**self.records,**fresh})
-        self.assertEqual(len(merged),320)
+        self.assertEqual(len(merged),304)
         self.assertEqual({(x['version'],x['source']) for x in merged if x['db']=='nazo'},
                          {('test-upgrade','test')})
 
@@ -390,7 +412,7 @@ class Replay(unittest.TestCase):
         self.assertTrue(all(r['cpu_cores']==.5 for r in add.values() if r['status']=='measured'))
         records={**self.records,**add}
         rows=inc.merge(p,records)
-        self.assertEqual(len(rows),320)
+        self.assertEqual(len(rows),304)
         self.assertEqual(sum(r['status']=='unsupported' for r in rows),1)
         self.assertEqual(inc.select(p,records)[1],{c:['redis']})
         with self.assertRaises(ValueError):
@@ -417,7 +439,7 @@ class Replay(unittest.TestCase):
                  for n in p['engines'] for c in p['cases']}
         self.include_pairs()
         reuse,pending=inc.select(p,records)
-        self.assertEqual((len(reuse),len(pending)),(40,6))
+        self.assertEqual((len(reuse),len(pending)),(38,6))
         p['dataset']['sizes']['large']*=2
         with self.assertRaises(ValueError):
             inc.validate(p)
@@ -505,16 +527,16 @@ class Replay(unittest.TestCase):
                 incremental.assemble(self.site,root,[d],p)
                 folder=root/'site/resp/measurements'
                 rows=json.loads((folder/'summary.json').read_bytes())
-                self.assertEqual(len(rows),368)
+                self.assertEqual(len(rows),352)
                 self.assertIn('Repeatability',(root/'site/resp/analysis.html').read_text(encoding='utf8'))
-                self.assertEqual(sum(r.get('aa_ops_s_pct')==0 for r in rows),216)
+                self.assertEqual(sum(r.get('aa_ops_s_pct')==0 for r in rows),200)
                 for r in rows:
                     if 'aa_p99_us_pct' in r:
                         self.assertEqual(r['p99_us'],42)
                         self.assertAlmostEqual(r['aa_p99_us_pct'],200/3)
                 self.assertIn('1024 MiB',(root/'site/resp/workloads.html').read_text(encoding='utf8'))
                 self.assertEqual(sum(x['source'] in measurements.BATCHES.values() for x in rows),152)
-                self.assertIn('46', (root/'site/resp/results.html').read_text(encoding='utf8'))
+                self.assertIn('44', (root/'site/resp/results.html').read_text(encoding='utf8'))
                 self.assertFalse(inc.select(p,{**self.records,**inc.verify_batch(d)[1]})[1])
                 (d/'observations.json').write_bytes(b'[]')
                 with self.assertRaises(ValueError):

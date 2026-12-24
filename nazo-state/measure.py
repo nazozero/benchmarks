@@ -340,6 +340,9 @@ def window(plan, engine, case, out):
         cores=len(plan['server_cpus'])
         argv = [s.replace('{cores}', str(cores)).replace('{port}', str(port)).replace('{dir}', temp)
                 for s in tuning.arguments(engine,cores)]
+        if engine.get('persistence'):
+            import fleet
+            fleet.configure(folder,engine)
         server = launch(argv, plan['server_cpus'], folder, log)
         try:
             for _ in range(600):
@@ -354,6 +357,10 @@ def window(plan, engine, case, out):
             require(digest(Path(f'/proc/{server.pid}/exe')) == engine['sha256'], 'wrong executable')
             query(port, [(['PING'], b'PONG'), (['DBSIZE'], 0)])
 
+            if engine.get('persistence'):
+                policy=fleet.confirm(port,engine)
+                if plan.get('recover_only'):
+                    return dict(fleet.recover(server,port,argv,plan['server_cpus'],folder,log),confirmation=policy)
             selected=tuning.setting(engine,cores)
             reported=None
             if selected is not None and tuning.kind(engine) in tuning.FLAGS:
@@ -400,6 +407,9 @@ def window(plan, engine, case, out):
                         while proc.poll() is None:
                             elapsed = time.monotonic()-t0
                             require(elapsed < duration+60, 'generator timed out')
+                            if engine.get('persistence') and duration>=fleet.STABILITY_SECONDS:
+                                require(os.statvfs(folder).f_bavail*os.statvfs(folder).f_frsize>8*2**30,
+                                        'low disk space during persistence test')
                             if phase == 'measure':
                                 samples.append([elapsed, memory(server.pid)])
                                 if timed and .1 <= elapsed <= duration-.15:
@@ -429,6 +439,9 @@ def window(plan, engine, case, out):
                     require(duration*.98 <= result['elapsed'] <= duration*1.1+.05, 'wrong test duration')
                 require(plan.get('profile') == 'smoke' or initial == throttled(), 'CPU throttled')
                 result_row = dict(server_threads_selected=selected,server_threads_reported=reported,cpu_ns=used, wall=wall, samples=samples, completed=result['count'])
+                if engine.get('persistence') and phase=='measure':
+                    require(fleet.confirm(port,engine)==policy,'persistence policy changed')
+                    result_row.update(persistence=engine['persistence'],confirmation=policy)
                 if timed:
                     result_row.update(thread_samples=threads, hz=os.sysconf('SC_CLK_TCK'))
                 return result_row
@@ -510,4 +523,5 @@ def window(plan, engine, case, out):
                                runtime_before=baseline, runtime_after=evidence.runtime(port, server.pid))
             return dict(receipt, server=argv, verified=case['keys'])
         finally:
-            stop(server)
+            if server.poll() is None:
+                stop(server)
