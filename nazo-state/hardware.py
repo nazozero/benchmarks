@@ -30,7 +30,7 @@ def modules():
                 fields[key] = value
         if fields.get('Size') not in (None,'Unknown','No Module Installed','0 MB'):
             counts[tuple(sorted(fields.items()))] += 1
-    return [dict(info,count=n) for info,n in counts.items()]
+    return [dict(info,count=n) for info,n in sorted(counts.items())]
 
 
 def memory_limit():

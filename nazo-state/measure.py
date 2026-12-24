@@ -153,6 +153,13 @@ def records(case, preload, *, initial=False):
                 raise ValueError('unknown family')
 
 
+def setup_rows(case):
+    # Keep all writes before all reads. Verify the key count and every value.
+    yield from records(case,True)
+    yield ['DBSIZE'],case['keys']
+    yield from records(case,False,initial=True)
+
+
 def verify(port, case, count=0, *, initial=False, batch=None):
     query(port, [(['DBSIZE'], case['keys'])])
     rows=records(case, False, initial=initial)
@@ -284,10 +291,30 @@ def launch(argv, cores, folder, log):
                                  'HOME': str(folder), 'TMPDIR': str(folder)})
 
 
+def wait_exit(proc,timeout):
+    # Python's timed wait polls with sleeps up to 50 ms on older Linux runtimes.
+    if hasattr(os,'pidfd_open') and isinstance(proc,subprocess.Popen):
+        import select
+        try:
+            fd=os.pidfd_open(proc.pid)
+        except OSError:
+            pass
+        else:
+            try:
+                poll=select.poll()
+                poll.register(fd,select.POLLIN)
+                if not poll.poll(math.ceil(timeout*1000)):
+                    raise subprocess.TimeoutExpired(proc.args,timeout)
+                return proc.wait()
+            finally:
+                os.close(fd)
+    return proc.wait(timeout=timeout)
+
+
 def stop(proc):
     try:
         os.killpg(proc.pid, signal.SIGTERM)
-        proc.wait(timeout=5)
+        wait_exit(proc,5)
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
@@ -296,16 +323,23 @@ def stop(proc):
 
 
 def check_owner(server, port, cpus):
-    sockets = {line.split()[9] for line in Path('/proc/net/tcp').read_text().splitlines()[1:]
-               if line.split()[1] == f'0100007F:{port:04X}' and line.split()[3] == '0A'}
-    base = Path('/proc') / str(server.pid)
-    owned = set()
+    base=Path('/proc') / str(server.pid)
+    owned=set()
     for fd in (base/'fd').iterdir():
         try:
             owned.add(os.readlink(fd))
         except FileNotFoundError:
             continue
-    require(any('socket:['+i+']' in owned for i in sockets), 'foreground loopback listener required')
+    # LISTEN entries precede the potentially large TIME_WAIT tail.
+    with Path('/proc/net/tcp').open() as table:
+        next(table)
+        for line in table:
+            fields=line.split()
+            if (fields[1]==f'0100007F:{port:04X}' and fields[3]=='0A'
+                    and 'socket:['+fields[9]+']' in owned):
+                break
+        else:
+            raise ValueError('foreground loopback listener required')
     check_affinity(server.pid, cpus)
 
 
@@ -345,13 +379,15 @@ def window(plan, engine, case, out):
             fleet.configure(folder,engine)
         server = launch(argv, plan['server_cpus'], folder, log)
         try:
-            for _ in range(600):
+            deadline=time.monotonic()+30
+            while True:
                 require(server.poll() is None, 'server exited during startup')
                 try:
                     with socket.create_connection(('127.0.0.1', port), timeout=1):
                         break
                 except OSError:
-                    time.sleep(.05)
+                    require(time.monotonic()<deadline, "server startup timeout")
+                    time.sleep(.005)
             check_owner(server, port, plan['server_cpus'])
             check_features(port, server.pid, engine)
             require(digest(Path(f'/proc/{server.pid}/exe')) == engine['sha256'], 'wrong executable')
@@ -376,8 +412,9 @@ def window(plan, engine, case, out):
             custom = dataset or case.get('family') == 'extended'
             if custom:
                 import extended
-                if plan.get('probe_only'):
-                    return extended.probe(port,case['op'])
+                if 'probe_cases' in plan:
+                    return {c['name']:missing for i,c in enumerate(plan['probe_cases'])
+                            if (missing:=extended.probe(port,c['op'],i))}
                 program = out/'cycle.txt'
             timed = plan.get('profile') == 'two-hour'
             before = evidence.settings(port) if timed else None
@@ -419,7 +456,7 @@ def window(plan, engine, case, out):
                             try:
                                 # Keep the original PSS cadence but reduce end-of-window polling lag.
                                 remaining = duration - elapsed
-                                proc.wait(timeout=.025 if duration >= 2 and remaining < .21 else .2)
+                                wait_exit(proc,.025 if duration >= 2 and remaining < .21 else .2)
                             except subprocess.TimeoutExpired:
                                 pass
                         used, wall = cpu(server.pid)-start, time.monotonic()-t0
@@ -462,16 +499,7 @@ def window(plan, engine, case, out):
                     preload=datasets.transfer(plan,case,port,folder,out,'preload')
                     checks = [(['DBSIZE'],case['keys'])]
                 else:
-                    cache=plan.get('prep_cache',{})
-                    cycle_key=(case['name'],'cycle')
-                    if cycle_key in cache:
-                        import shutil
-                        source,checks=cache[cycle_key]
-                        batch('setup',())
-                        shutil.copyfile(source,program)
-                    else:
-                        checks=extended.prepare(case,program,batch)
-                        cache[cycle_key]=(program,checks)
+                    checks=extended.prepare_cached(plan.get('prep_cache',{}),case,program,batch)
                 batch('checks',checks)
                 run('warmup',[],plan['warmup'])
                 batch('checks',checks)
@@ -490,11 +518,16 @@ def window(plan, engine, case, out):
                 return dict(receipt,server=argv,verified=case['keys'],
                             config_before=before,config_after=evidence.settings(port),
                             runtime_before=baseline,runtime_after=evidence.runtime(port,server.pid))
-            if case['preload']:
-                run('preload', case['preload'], 900)
-            else:
-                batch('setup',records(case,True))
-            verify(port, case, initial=True,batch=batch)
+            def reset():
+                if 'prep_client' in plan and not case['preload']:
+                    require(batch('reset',setup_rows(case))==0,'wrong initial counter value')
+                else:
+                    if case['preload']:
+                        run('preload',case['preload'],900)
+                    else:
+                        batch('setup',records(case,True))
+                    verify(port,case,initial=True,batch=batch)
+            reset()
             if case.get('expiring'):
                 query(port, [(['EXPIRE', f'memtier-{i}', 1], 1) for i in range(1, case['keys']+1)])
             if timed:
@@ -505,8 +538,7 @@ def window(plan, engine, case, out):
             warm_count = run('warmup', warm, plan['warmup'])['completed']
             if writes(case):
                 # Start timed writes from a known state, even after a successful warmup.
-                batch('setup',records(case,True))
-                verify(port, case, initial=True,batch=batch)
+                reset()
             time.sleep(plan['settle'])
             check_owner(server, port, plan['server_cpus'])
             receipt = run('measure', case['args'], case['seconds'])

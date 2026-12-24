@@ -18,4 +18,4 @@ Reproducible benchmarks and correctness tests for RESP servers. Explore measured
 
 The chart includes shared measurements regardless of whether a paired test finds a winner. The toolkit also includes new scenarios that will appear after measurement and verification.
 
-[Eight dedicated hosts and persistence testing](nazo-state/FLEET.md)
+[Single-host and multi-host rotation with persistence testing](nazo-state/FLEET.md)

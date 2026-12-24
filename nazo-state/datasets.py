@@ -4,7 +4,7 @@ import json
 import re
 
 import hardware
-from measure import controller_groups, launch, require, stop
+from measure import controller_groups, launch, require, stop, wait_exit
 
 RUST = Path(__file__).with_name('dataset.rs')
 MIB = 1 << 20
@@ -97,7 +97,7 @@ def transfer(plan, case, port, folder, out, phase):
     with dest.open('wb') as trace:
         proc=launch(cmd,plan['client_cpus'],folder,trace)
         try:
-            require(proc.wait(timeout=900)==0, 'dataset '+phase+' failed')
+            require(wait_exit(proc,900)==0, 'dataset '+phase+' failed')
         finally:
             if proc.poll() is None:
                 stop(proc)

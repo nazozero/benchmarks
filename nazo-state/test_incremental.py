@@ -189,9 +189,10 @@ class Matrix(unittest.TestCase):
         plan=incremental.make_plan(cfg,dict(server=[0],client=[1]),{})
         self.assertEqual(cfg['engines']['demo']['sha256'],digest(__file__))
         plan['pending']={c['name']:['demo'] for c in plan['cases']}
-        with tempfile.TemporaryDirectory() as folder, patch('incremental.window',return_value=None) as launch:
+        with tempfile.TemporaryDirectory() as folder, patch('incremental.window',return_value={}) as launch:
             incremental.probe(cfg,plan,Path(folder))
-            self.assertEqual(launch.call_count,19)
+            self.assertEqual(launch.call_count,1)
+            self.assertEqual(len(launch.call_args.args[0]['probe_cases']),19)
             self.assertEqual(launch.call_args.args[1]['sha256'],digest(__file__))
 
     def test_probes(self):

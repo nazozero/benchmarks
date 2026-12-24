@@ -73,18 +73,27 @@ fn transfer(
     let mut value = [b'x'; 1024];
     value[8] = b'0';
     let mut keys = [[0; 8]; DEPTH];
-    let mut send = Vec::with_capacity(DEPTH * req.len());
+    // Only the key and its echo in the payload vary. Build the frames once
+    // per worker, including the 1 KiB filler, and patch the two eight-byte fields.
+    let stride = request(&mut req, &mut keys[0], &mut value, 0, load);
+    let mut send = req[..stride].repeat(DEPTH);
+    let key_start = GET.len();
+    let echo_start = if load { stride - value.len() - 2 } else { 0 };
     let width = if load { 5 } else { 1033 };
     let mut recv = vec![0; DEPTH * width];
     let (mut checked, mut changed) = (0, 0);
     for base in range.clone().step_by(DEPTH) {
         let count = (range.end - base).min(DEPTH as u64) as usize;
-        send.clear();
         for (j, key) in keys[..count].iter_mut().enumerate() {
-            let len = request(&mut req, key, &mut value, base + j as u64, load);
-            send.extend_from_slice(&req[..len]);
+            let index = base + j as u64;
+            write!(&mut key[..], "{index:08x}").unwrap();
+            let frame = &mut send[j * stride..(j + 1) * stride];
+            frame[key_start..key_start + 8].copy_from_slice(key);
+            if load {
+                frame[echo_start..echo_start + 8].copy_from_slice(key);
+            }
         }
-        sock.write_all(&send).unwrap();
+        sock.write_all(&send[..count * stride]).unwrap();
         let replies = &mut recv[..count * width];
         sock.read_exact(replies).unwrap();
         for (key, reply) in keys[..count].iter().zip(replies.chunks_exact(width)) {
@@ -278,6 +287,14 @@ mod pipeline {
         };
         assert_eq!(transfer(&mut sock, 5..262, true, false), (257, 0));
         assert_eq!(sock.batches.len(), 2);
+        let mut original = [0; 1100];
+        let mut key = [0; 8];
+        let mut value = [b'x'; 1024];
+        value[8] = b'0';
+        for (i, frame) in sock.batches[0].chunks_exact(sock.batches[1].len()).enumerate() {
+            let n = request(&mut original, &mut key, &mut value, 5 + i as u64, true);
+            assert_eq!(frame, &original[..n]);
+        }
         assert_eq!(sock.batches[0].len(), 256 * sock.batches[1].len());
         assert_eq!(
             sock.batches[1],

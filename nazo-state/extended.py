@@ -138,8 +138,8 @@ def workloads(cores, clients):
     return result
 
 
-def probe_steps(op):
-    setup,cycle,checks=script(op,0)
+def probe_steps(op,index=0):
+    setup,cycle,checks=script(op,index)
     yield from setup
     for i,(cmd,reply,_) in enumerate(cycle):
         yield cmd,reply
@@ -163,10 +163,10 @@ def probe_steps(op):
     yield from checks
 
 
-def probe(port, op):
+def probe(port, op, index=0):
     """Differentiate an explicit unsupported command from a broken implementation."""
     with socket.create_connection(('127.0.0.1',port),timeout=5) as sock, sock.makefile('rb') as f:
-        for cmd,expected in probe_steps(op):
+        for cmd,expected in probe_steps(op,index):
             sock.sendall(pack(cmd))
             got=read(f)
             if isinstance(got,ReplyError) and re.search(
@@ -182,6 +182,20 @@ def probe(port, op):
                 got,expected=groups(got),groups(expected)
             require(type(got) is type(expected) and got==expected, 'invalid probe reply: '+cmd[0])
     return None
+
+
+def prepare_cached(cache,case,path,batch):
+    # A committed checkpoint renames the staging directory. Never retain a path
+    # into a previous window, nor reuse the server state or any replies.
+    key=(case['name'],'cycle')
+    if key in cache:
+        program,checks=cache[key]
+        batch('setup',())
+        path.write_bytes(program)
+    else:
+        checks=prepare(case,path,batch)
+        cache[key]=(path.read_bytes(),checks)
+    return checks
 
 
 def prepare(case, path, batch):

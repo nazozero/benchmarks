@@ -27,6 +27,71 @@ def sample_plan():
 
 
 class Fixed(unittest.TestCase):
+    def test_rotation_and_assignment(self):
+        from collections import Counter
+        for count in range(1,9):
+            assigned=fleetctl.assign(['host'+str(i) for i in range(count)])
+            self.assertEqual(set(assigned),set(auto.COMMANDS))
+            totals=Counter(assigned.values())
+            self.assertEqual(len(totals),count)
+            self.assertLessEqual(max(totals.values())-min(totals.values()),1)
+            names=list(range(count))
+            for n in names:
+                self.assertEqual(sum(fleet.rotation(names,(0,r,0,0)).index(n)
+                                     for r in range(1,13)),6*(count-1))
+        for bad in ([],['a','a'],['-o'],['a']*9):
+            with self.assertRaises(ValueError):
+                fleetctl.assign(bad)
+        names=['a','b','c']
+        group=dict(members=names)
+        plans={n:dict(fleet=group,_timeline=[]) for n in names}
+        observed=[]
+        def stream(name):
+            for r in range(1,13):
+                for j in range(3):
+                    if name=='b' and j==1:
+                        continue
+                    key=(0,r,j,0)
+                    yield key
+                    t=len(observed)
+                    observed.append((key,name))
+                    plans[name]['_timeline'].append((key,t,t+1))
+        fleetctl.rotate({n:stream(n) for n in names})
+        self.assertEqual(len(observed),96)
+        self.assertEqual([n for k,n in observed[:3]],names)
+        self.assertEqual([n for k,n in observed[8:11]],['c','b','a'])
+        fleet.check_rotation(plans)
+        plans['b']['_timeline'][0]=((0,1,0,0),0,2)
+        with self.assertRaisesRegex(ValueError,'overlap'):
+            fleet.check_rotation(plans)
+
+    def test_full_host_schedule(self):
+        p=sample_plan()
+        p.update(pending={c['name']:['redis'] for c in p['cases']},controls=inc.SAMPLED,seed=2026)
+        keys=[(0,*map(int,i.split('-'))) for i,_,_ in inc.windows(p)]
+        for mode in fleet.MODES:
+            keys.extend(fleet.job_key(mode,op,m) for op,c,m in fleet.jobs(p,mode))
+        self.assertEqual(keys,sorted(set(keys)))
+        self.assertEqual(len(keys),871)
+        calls=[]
+        def steps(name):
+            for key in keys:
+                yield key
+                calls.append((key,name))
+        fleetctl.rotate({n:steps(n) for n in auto.COMMANDS})
+        self.assertEqual(len(calls),8*len(keys))
+        for i,key in enumerate(keys):
+            self.assertEqual({n for k,n in calls[8*i:8*i+8] if k==key},set(auto.COMMANDS))
+
+    def test_reset_keeps_all_reads(self):
+        import measure
+        for case in sample_plan()['cases']:
+            if 'args' not in case or case['preload']:
+                continue
+            c=dict(case,keys=3)
+            self.assertEqual(list(measure.setup_rows(c)),list(measure.records(c,True))+
+                [(['DBSIZE'],3)]+list(measure.records(c,False,initial=True)))
+
     def test_jobs(self):
         p=sample_plan()
         self.assertEqual(len(p['cases']),46)
@@ -86,6 +151,8 @@ class Fixed(unittest.TestCase):
         hosts={n:'host-'+n for n in auto.COMMANDS}
         reports={n:dict(campaign='a'*64,environment={},groups=[],devices=[],client='x',rust='r',
                         baseline=dict.fromkeys(fleet.BASE,100)) for n in hosts}
+        for n in reports:
+            reports[n]['members']=[n]
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             bench.write(root/'session.json',dict(hosts=hosts,token='a'*20))
@@ -107,6 +174,35 @@ class Fixed(unittest.TestCase):
                 fleetctl.coordinate(hosts,None,root,True)
                 ssh.assert_not_called()
                 self.assertEqual(merge.call_count,2)
+
+    def test_single_machine_collect(self):
+        import tarfile
+        from types import SimpleNamespace
+        hosts=['demo']
+        assignment=fleetctl.assign(hosts)
+        names=sorted(assignment)
+        report=dict(campaign='f'*64,members=names,environment={},groups=[],devices=[],client='x',
+                    rust='r',baseline=dict.fromkeys(fleet.BASE,100))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            bench.write(root/'session.json',dict(hosts=assignment,token='a'*20))
+            bench.write(root/'baselines.json',dict.fromkeys(names,report))
+            (root/'ready').touch()
+            polls=iter(['redis running','done'])
+            downloads=[]
+            def remote(host,cmd,**kw):
+                self.assertNotIn('nohup',cmd)
+                if 'tar -czf' in cmd:
+                    downloads.append(cmd.split('cd output/')[1].split()[0])
+                    with tarfile.open(fileobj=kw['stdout'],mode='w:gz') as f:
+                        f.add(root/'ready','selection.json')
+                    return
+                return SimpleNamespace(stdout=next(polls))
+            with patch('fleetctl.ssh',side_effect=remote),patch('fleetctl.verify_member',
+                    return_value=dict(fleet=dict(report,policy=fleet.POLICY))),patch('fleetctl.merge'),patch('fleetctl.time.sleep'):
+                fleetctl.coordinate(hosts,None,root,True)
+            self.assertEqual(downloads[0],'redis')
+            self.assertEqual(sorted(downloads),names)
 
     def test_mode_validation(self):
         with patch('fleet.rpc',return_value=[b'appendfsync',b'everysec']):
@@ -186,8 +282,15 @@ class Replay(unittest.TestCase):
                 if f not in ('plan.json','observations.json','COMPLETE.json'):
                     (d/f).write_bytes(b'fixture')
             p['signer_sha256']=digest(d/'signer.pem')
+            data=dict(memory=memory,additional=extras)
+            trace=list(fleet.timeline(p,data))
+            p['fleet'].update(slot='1234567890abcdef',members=[name],binaries={name:p['engines'][name]['sha256']})
+            initial={k:v for k,v in p['fleet'].items() if k!='policy'}
+            data['stages']=[dict(first=trace[a][0],last=trace[b-1][0],count=b-a,head='a'*64,
+                              placement=dict(host=initial,epoch=i,members=[name]))
+                            for i,(a,b) in enumerate([(0,43),(43,len(trace))])]
             bench.write(d/'plan.json',p)
-            bench.write(d/'observations.json',dict(memory=memory,additional=extras))
+            bench.write(d/'observations.json',data)
             bench.write(d/'COMPLETE.json',dict(m,kind='resp-increment-v1',plan_sha256=digest(d/'plan.json'),
                          plan_time=digest(d/'plan.tsr'),observations_sha256=digest(d/'observations.json')))
             import attest
@@ -202,6 +305,7 @@ class Replay(unittest.TestCase):
             with patch('attest.verify_time',fake_time),patch('attest.verify_local',fake_verify):
                 incremental.assemble(site,root,[d],p)
             html=(root/'site/resp/results.html').read_text(encoding='utf8')
+            self.assertIn('Execution stages and checkpoints',html)
             self.assertIn('SIGKILL',html)
             self.assertIn('always uses 5 s',(root/'site/resp/methods.html').read_text(encoding='utf8'))
             for label in ('everysec · 8 s','always · 5 s','Continuous MIX · 5 minutes','持续混合读写 · 5 分钟'):

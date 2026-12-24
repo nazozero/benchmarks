@@ -4,7 +4,7 @@ from pathlib import Path
 import struct
 
 import extended
-from measure import START, launch, require, stop
+from measure import START, launch, require, stop, wait_exit
 from correctness.wire import pack
 
 RUST=Path(__file__).with_suffix('.rs')
@@ -63,7 +63,7 @@ def run(plan,port,case,folder,out,phase,rows):
     with dest.open('wb') as trace:
         proc=launch([plan['prep_client'],str(port),str(file)],plan['client_cpus'],folder,trace)
         try:
-            require(proc.wait(timeout=120)==0,'failed '+phase)
+            require(wait_exit(proc,120)==0,'failed '+phase)
         finally:
             if proc.poll() is None:
                 stop(proc)

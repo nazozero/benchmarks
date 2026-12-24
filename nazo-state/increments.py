@@ -37,7 +37,7 @@ def tiers(maximum):
     return sorted({n for n in (1,4,8,16,maximum) if n<=maximum})
 
 
-def layout(groups,quotas):
+def layout(groups,quotas,domains=None):
     # One list per physical core, restricted to CPUs available to this process.
     cpus=[i for g in groups for i in g]
     require(len(groups)>=2 and all(groups) and len(set(cpus))==len(cpus),
@@ -65,7 +65,11 @@ def layout(groups,quotas):
         return [g[j] for j in range(max(map(len,part))) for g in part if j<len(g)]
     server=spread([g for i,g in enumerate(groups) if i in chosen])[:target]
     client=spread([g for i,g in enumerate(groups) if i not in chosen])[:budget-len(server)]
-    require(len(client)>=len(server),'insufficient client resources')
+    if domains is not None:
+        require(len(groups)==len(domains) and all(domains),'incomplete L3 topology')
+        shared={domains[i] for i in chosen}
+        client=spread([g for i,g in enumerate(groups) if domains[i] not in shared] or [[]])[:budget-len(server)]
+    require(len(client)>=len(server),'insufficient isolated client resources')
     return dict(server_cpus=server,client_cpus=client)
 
 
@@ -213,6 +217,7 @@ def matrix(plan):
                 plan['fleet']['policy']==fleet.POLICY and len(plan['engines'])==1 and
                 plan.get('controls')==SAMPLED and not plan.get('reuse'),'invalid fixed assignment')
         fleet.validate_baseline(plan['fleet']['baseline'])
+        require(plan['fleet'].get('l3_domains')==plan.get('l3_domains'),'different L3 assignment')
         require(plan['fleet']['environment']==env and plan['fleet']['groups']==plan['core_groups']
                 and plan['fleet']['client']==plan['client_sha256']
                 and plan['fleet']['devices']==plan['machine']['storage']['devices'],'inconsistent fleet facts')
@@ -229,7 +234,7 @@ def validate(plan):
     if 'core_groups' in plan:
         groups=plan['core_groups']
         require(len(groups)==env['physical'] and sum(map(len,groups))==env['allowed'] and
-                layout(groups,env['quota'])==dict(server_cpus=env['server'],client_cpus=env['client']),
+                layout(groups,env['quota'],plan.get('l3_domains'))==dict(server_cpus=env['server'],client_cpus=env['client']),
                 'CPU allocation inconsistent with physical topology')
     require(plan['client_busy_limit_pct']==evidence.CLIENT_BUSY_LIMIT,'unexpected client threshold')
     require(plan['contract']=='memory' and plan['warmup']==1 and plan['settle']==.1 and
@@ -336,6 +341,8 @@ def verify_batch(folder):
     if 'fleet' in plan:
         import fleet
         plan['_results']=fleet.analyze(plan,data['additional'],m,data['memory'][-1]['row']['ended_ns'])
+        plan['_timeline']=list(fleet.timeline(plan,data))
+        plan['_stages']=fleet.stages(plan,data)
         data=data['memory']
     rows=summarize(plan,data,m,digest(folder/'COMPLETE.json'))
     return plan,rows
@@ -387,7 +394,8 @@ def compatible(plan,baseline):
     require(all(plan[k]==baseline[k] for k in ('environment','cases','client_sha256','driver')),
             'incompatible incremental cohorts')
     if 'core_groups' in plan and 'core_groups' in baseline:
-        require(plan['core_groups']==baseline['core_groups'],'incompatible SMT topology')
+        require(plan['core_groups']==baseline['core_groups'] and
+                plan.get('l3_domains')==baseline.get('l3_domains'),'incompatible SMT or L3 topology')
     if any(c['family']=='dataset' for c in plan['cases']):
         a,b=plan['dataset'],baseline['dataset']
         require(a['driver']==b['driver'] and a['facts']['l3']==b['facts']['l3'],
@@ -502,8 +510,9 @@ def describe(out):
     levels=' / '.join(map(str,tiers(len(env['server']))))
     threads=cases(env['server'],env['client'])[0]['threads']
     methods=resp/'methods.html'
+    placement='' if (folder/'fleet.json').exists() else '<p data-en="Measurements from independent instances of the same specification.">采用同规格独立实例执行。</p>'
     methods.write_text(f"""<section data-page="methods"><h2 data-en="Methods">测试方法</h2><p>{header}</p>
-<p data-en="Measurements from independent instances of the same specification.">采用同规格独立实例执行。</p>
+{placement}
 <p data-en="Server / client vCPU">服务端 / 客户端 vCPU</p>{len(env['server'])} / {len(env['client'])}
 <p data-en="Server tiers (vCPU) · {levels}">服务端档位（vCPU）· {levels}</p>
 <p data-en="The 128-connection memtier workloads use {threads} workers. Server and client use separate physical cores as reported by Linux.">128 连接的 memtier 负载使用 {threads} 个工作线程。服务端和客户端按 Linux 报告的物理核隔离。</p>

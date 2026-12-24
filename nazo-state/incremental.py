@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 
+import checkpoint
 import attest
 import audit
 import bench
@@ -38,11 +39,22 @@ def core_groups():
     return groups
 
 
+def cache_domains(groups):
+    if os.environ.get('RESP_ISOLATE_L3')!='1':
+        return None
+    result=[]
+    for group in groups:
+        domains={datasets.cache_bytes(i)[0] for i in group}
+        require(len(domains)==1 and '' not in domains,'inconsistent L3 topology')
+        result.append(domains.pop())
+    return result
+
+
 def resources(groups):
     limits=timed.quotas()
     require(limits or next(timed.cpu_groups())==Path('/sys/fs/cgroup') and
             Path('/sys/fs/cgroup/cgroup.controllers').exists(),'unknown CPU quota')
-    return inc.layout(groups,limits.values())
+    return inc.layout(groups,limits.values(),cache_domains(groups))
 
 
 def make_plan(cfg,env,driver):
@@ -66,7 +78,7 @@ def compile_client(folder, source=extended.RUST):
 
 def verify_runtime(cfg,plan):
     groups=core_groups()
-    require(groups==plan['core_groups'] and resources(groups)==dict(server_cpus=cfg['server_cpus'],client_cpus=cfg['client_cpus'])
+    require(groups==plan['core_groups'] and cache_domains(groups)==plan.get('l3_domains') and resources(groups)==dict(server_cpus=cfg['server_cpus'],client_cpus=cfg['client_cpus'])
             and bench.host(cfg['client_cpus']+cfg['server_cpus'])==cfg['host'],'machine changed')
     current=hardware.collect(cfg)
     current['before']=hardware.snapshot()
@@ -86,62 +98,79 @@ def verify_runtime(cfg,plan):
 
 
 def probe(cfg,plan,root):
-    # A single protocol cycle in a disposable instance, never a throughput sample.
-    for case in plan['cases']:
-        c=case['name']
-        if case['family']!='extended':
-            continue
-        for name in plan['pending'].get(c,[]):
-            folder=root/'probes'/name/c
+    # One disposable process per engine, with disjoint fixtures for each probe.
+    for name,engine in cfg['engines'].items():
+        cases=[c for c in plan['cases'] if c['family']=='extended'
+               and name in plan['pending'].get(c['name'],[])]
+        if cases:
+            folder=root/'probes'/name
             folder.mkdir(parents=True)
-            missing=window(dict(cfg,probe_only=True),cfg['engines'][name],case,folder)
-            if missing:
-                plan['unsupported'].setdefault(c,{})[name]=missing
+            missing=window(dict(cfg,probe_cases=cases),engine,cases[0],folder)
+            for c,command in missing.items():
+                plan['unsupported'].setdefault(c,{})[name]=command
 
 
 def signed(file,private):
     require(attest.sign(file,private,True)=='verified','timestamp failed: '+file.name)
 
 
-def run(cfg,plan,root):
+def run_steps(cfg,plan,root,placement=None):
     raw=root/'raw'
-    raw.mkdir()
     proof=root/'increment'
-    proof.mkdir()
-    private=attest.keys(proof)
-    plan.update(signer_sha256=digest(proof/'signer.pem'),tool=bench.source())
-    for n,e in plan['engines'].items():
-        origin=distribution.identify(e['project'],cfg['engines'][n]['argv'][0],e['sha256'],True)
-        if origin:
-            e['origin']=origin
-            if e['version'].startswith('sha256-'):
-                e['version']=origin['version']
-    verify_runtime(cfg,plan)
-    probe(cfg,plan,root)
-    inc.validate(plan)
-    bench.write(proof/'plan.json',plan)
-    signed(proof/'plan.json',private)
-    started=time.time_ns()
+    keyfile=root/'resume.pem'
+    start=root/'start.json'
+    if start.exists():
+        private=keyfile.read_bytes()
+        require(attest.openssl('pkey','-pubout',data=private)==(proof/'signer.pem').read_bytes(),
+                'wrong campaign key')
+        attest.verify_local(proof/'plan.json')
+        stamp=attest.verify_time(proof/'plan.json')
+        started=json.loads(start.read_bytes())['started_ns']
+        require(int(stamp)*10**9<=started<=time.time_ns(),'invalid resumed interval')
+        verify_runtime(cfg,plan)
+        inc.validate(plan)
+    else:
+        raw.mkdir()
+        proof.mkdir()
+        private=attest.keys(proof)
+        plan.update(signer_sha256=digest(proof/'signer.pem'),tool=bench.source())
+        for n,e in plan['engines'].items():
+            origin=distribution.identify(e['project'],cfg['engines'][n]['argv'][0],e['sha256'],True)
+            if origin:
+                e['origin']=origin
+                if e['version'].startswith('sha256-'):
+                    e['version']=origin['version']
+        verify_runtime(cfg,plan)
+        probe(cfg,plan,root)
+        inc.validate(plan)
+        bench.write(proof/'plan.json',plan)
+        signed(proof/'plan.json',private)
+        started=time.time_ns()
+        if placement:
+            checkpoint.write(keyfile,private)
+            checkpoint.write(start,json.dumps(dict(started_ns=started)).encode())
+    journal=checkpoint.Journal(root,private,placement) if placement else None
     proofs=[]
     for ident,case,meta in inc.windows(plan):
-        folder=raw/ident
-        folder.mkdir()
         engine=cfg['engines'][meta['arm']]
         trial=dict(cfg,server_cpus=cfg['server_cpus'][:case['cores']])
-        row=dict(meta,started_ns=time.time_ns())
-        row.update(window(trial,engine,case,folder))
-        row['ended_ns']=time.time_ns()
-        bench.write(folder/'receipt.json',row)
-        measure,warm=[json.loads((folder/(phase+'.json')).read_bytes()) for phase in ('measure','warmup')]
-        item=audit.sanitize(row,measure,warm)
-        item['row']['control']=meta['control']
+        item=yield from checkpoint.window(journal,(0,*map(int,ident.split('-'))),
+                                          raw/ident,trial,engine,case,meta)
         proofs.append(item)
         print(ident,meta['arm'],case['name'],'control' if meta['control'] else 'ok',flush=True)
     if 'fleet' in plan:
-        proofs=dict(memory=proofs,additional=fleet.additional(cfg,plan,raw))
+        proofs=dict(memory=proofs,additional=(yield from fleet.additional(cfg,plan,raw,journal)))
+    if 'fleet' in plan:
+        if journal:
+            journal.complete_prefix()
+            proofs['stages']=journal.stages
+        yield (4,0,0,0)  # No hashing or signing while another service is measuring.
     ended=time.time_ns()
     verify_runtime(cfg,plan)
     require(plan['tool']==bench.source() and digest(extended.RUST)==plan['driver']['source'],'tool changed')
+    if journal:
+        for path in (raw/'SHA256.json',proof/'observations.json',proof/'COMPLETE.json'):
+            path.unlink(missing_ok=True)
     bench.write(raw/'SHA256.json',bench.inventory(raw))
     bench.write(proof/'observations.json',proofs)
     manifest=dict(kind='resp-increment-v1',after=hardware.snapshot(),started_ns=started,ended_ns=ended,
@@ -276,13 +305,32 @@ def split_services(cfg,plan,records,calibrate,archive):
              round(sum(costs[n] for n in group))) for group in (left,set(names)-left)]
 
 
+def verify_frozen(frozen,current,preflight):
+    require(frozen['tool']==bench.source() and frozen['fleet']['campaign']==preflight['campaign'],
+            'different tool or campaign')
+    for k in ('environment','core_groups','cases','driver','preparation','client_sha256','seed','rounds','warmup','settle'):
+        require(frozen[k]==current[k],'changed '+k)
+    require(frozen['dataset']['driver']==current['dataset']['driver'] and
+            frozen['dataset']['facts']['l3']==current['dataset']['facts']['l3'],'changed dataset client or L3')
+    require(frozen['engines'].keys()==current['engines'].keys(),'wrong service')
+    for n,e in current['engines'].items():
+        require(all(frozen['engines'][n][k]==e[k] for k in ('sha256','project','launch_sha256')),
+                'changed database binary or launch options')
+    fleet.compare_baselines({'initial':frozen['fleet'],'current':preflight})
+
+
 def execute(args,cfg,missing):
+    for _ in execute_steps(args,cfg,missing):
+        pass
+
+
+def execute_steps(args,cfg,missing,shared=None):
     require(not missing,'missing executables: '+', '.join(missing))
     with tempfile.TemporaryDirectory() as temp:
         temp=Path(temp)
         site=find_site(args.history,temp)
         archive=site/'resp/measurements'
-        records=inc.history(archive)
+        records={} if shared is not None else inc.history(archive)
         inputs=[] if args.fixed else list(sources(archive))
         previous=list(args.previous)
         latest=(args.run.resolve().parent if args.run else Path.cwd())/'.resp-last-verified'
@@ -300,18 +348,26 @@ def execute(args,cfg,missing):
         groups=core_groups()
         cfg.update(resources(groups),warmup=1,settle=.1)
         cfg['host']=bench.host(cfg['server_cpus']+cfg['client_cpus'])
-        executable,driver=compile_client(temp)
+        def client(source):
+            if shared is None:
+                return compile_client(temp,source)
+            if source not in shared:
+                shared[source]=compile_client(shared['folder'],source)
+            return shared[source]
+        executable,driver=client(extended.RUST)
         cfg['cycle_client']=str(executable)
         machine=hardware.collect(cfg)
         machine['before']=hardware.snapshot()
         plan=make_plan(cfg,inc.environment(machine),driver)
         plan.update(machine=machine,core_groups=groups)
+        if cache_domains(groups) is not None:
+            plan['l3_domains']=cache_domains(groups)
         levels=inc.tiers(len(machine['server']))
         print('Server/client vCPU:',len(machine['server']),len(machine['client']),'tiers:',levels,file=sys.stderr)
-        prep,plan['preparation']=compile_client(temp,prepare.RUST)
-        cfg.update(prep_client=str(prep),prep_cache={})
+        prep,plan['preparation']=client(prepare.RUST)
+        cfg.update(prep_client=str(prep),prep_cache={} if shared is None else shared.setdefault('prep_cache',{}))
         facts=datasets.capture(machine)
-        binary,identity=compile_client(temp,datasets.RUST)
+        binary,identity=client(datasets.RUST)
         cfg['dataset_client']=str(binary)
         plan['dataset']=dict(facts=facts,sizes=datasets.sizes(machine,facts),driver=identity,
                              bulk=datasets.bulk_settings(machine['client']))
@@ -350,8 +406,13 @@ def execute(args,cfg,missing):
         root=args.run.resolve()
         with open('/tmp/nazo-resp-benchmark.lock','a') as lock:
             import fcntl
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            root.mkdir(parents=True)
+            if shared is None:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            resuming=shared is not None and (root/'start.json').exists()
+            if shared is not None and root.exists() and not resuming:
+                require(not (root/'raw').exists() or not any((root/'raw').iterdir()),'missing checkpoint header')
+                root.rename(root.with_name(root.name+'-unstarted-'+str(time.time_ns())))
+            root.mkdir(parents=True,exist_ok=resuming)
             marker=root/'INCOMPLETE'
             marker.touch()
             verify_runtime(cfg,plan)
@@ -360,16 +421,35 @@ def execute(args,cfg,missing):
                 require(preflight['environment']==plan['environment'] and
                         preflight['groups']==groups and preflight['client']==plan['client_sha256'] and
                         preflight['devices']==machine['storage']['devices'],'host changed since preflight')
+                if 'slot' in preflight:
+                    require(shared is not None and machine['modules']==preflight['modules'] and
+                            preflight['drivers']==[driver,plan['preparation'],identity] and
+                            preflight['tool']==bench.source() and all(
+                                preflight['binaries'][n]==e['sha256'] for n,e in plan['engines'].items()),
+                            'preflight hardware or executables changed')
                 plan['fleet']=dict(preflight,policy=fleet.POLICY)
                 print('Host baseline',plan['fleet']['baseline'],flush=True)
-            tuning.calibrate(cfg,plan['engines'],root/'thread-calibration',window,levels=levels)
-            plan['thread_policy']=tuning.POLICY
-            summary=select(plan,records)
-            print(json.dumps(dict(services=summary,windows=sum(1 for _ in inc.windows(plan)))),flush=True)
-            bench.write(root/'selection.json',summary)
+            if resuming:
+                frozen=json.loads((root/'increment/plan.json').read_bytes())
+                verify_frozen(frozen,plan,preflight)
+                for n,e in frozen['engines'].items():
+                    if 'tuning' in e:
+                        cfg['engines'][n]['tuning']=e['tuning']
+                plan=frozen
+            else:
+                tuning.calibrate(cfg,plan['engines'],root/'thread-calibration',window,levels=levels)
+                plan['thread_policy']=tuning.POLICY
+                summary=select(plan,records)
+                print(json.dumps(dict(services=summary,windows=sum(1 for _ in inc.windows(plan)))),flush=True)
+                bench.write(root/'selection.json',summary)
             if plan['pending']:
-                proof=run(cfg,plan,root)
+                proof=yield from run_steps(cfg,plan,root,shared.get('placement') if shared else None)
                 inputs.append(proof)
+            if shared is not None:
+                inc.verify_batch(proof)
+                marker.unlink()
+                (root/'verified').touch()
+                return
             assemble(site,root,inputs,plan)
             output=json.loads((root/'site/resp/measurements/summary.json').read_bytes())
             displayed={(row['db'],row['case']):row.get('source') for row in output}

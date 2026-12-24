@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 
+import checkpoint
 import audit
 import bench
 from correctness.wire import pack, read
@@ -114,6 +115,24 @@ def confirm(port,engine):
     return 'launch+recovery'
 
 
+def restart_arguments(port,argv):
+    # Avoid reusing a listener still in TIME_WAIT after SIGKILL. Change only
+    # the loopback endpoint, leaving the working directory and policy intact.
+    with socket.socket() as test:
+        test.bind(('127.0.0.1',0))
+        new=test.getsockname()[1]
+    if new==port:
+        return restart_arguments(port,argv)
+    options=argv.copy()
+    for i,arg in enumerate(argv):
+        if i and argv[i-1]=='--port' and arg==str(port):
+            options[i]=str(new)
+        elif arg in (f'--port={port}',f'127.0.0.1:{port}'):
+            options[i]=arg[:-len(str(port))]+str(new)
+    require(options!=argv,'unrecognized recovery endpoint')
+    return new,options
+
+
 def recover(server,port,argv,cores,folder,log):
     # Kill only the disposable foreground process previously verified by window().
     measure.query(port,[(['SET','checkpoint','ok'],b'OK')])
@@ -126,6 +145,7 @@ def recover(server,port,argv,cores,folder,log):
         measure.check_owner(server,port,cores)
         server.kill()
         require(server.wait(timeout=10)==-signal.SIGKILL,'unexpected crash status')
+    port,argv=restart_arguments(port,argv)
     start=time.monotonic_ns()
     restarted=measure.launch(argv,cores,folder,log)
     try:
@@ -187,14 +207,134 @@ def validate_baseline(data):
             and data['fsync_p99_us']>=data['fsync_p50_us'],'invalid host baseline')
 
 
+def rotation(names,key):
+    phase,r,case,pos=key
+    first=(phase+(r-1)//2+case+pos)%len(names)
+    order=names[first:]+names[:first]
+    # Reverse paired rounds so each service spends equal time in early and
+    # late positions even when the service count does not divide 12.
+    return order[::-1] if r%2==0 else order
+
+
+def timeline(plan,data):
+    import increments as inc
+    def interval(key,row):
+        return (key,row['started_ns'],row['ended_ns'])
+    for (ident,_,_),item in zip(inc.windows(plan),data['memory'],strict=True):
+        yield interval((0,*map(int,ident.split('-'))),item['row'])
+    for phase,mode in enumerate(MODES,1):
+        entry=data['additional'][mode]
+        if mode!='memory' and 'recovery' in entry:
+            yield interval((phase,0,0,0),entry['recovery'])
+        if entry['status']!='ok':
+            continue
+        for (op,_,meta),item in zip(jobs(plan,mode),entry['windows'],strict=True):
+            yield interval(job_key(mode,op,meta),item['row'])
+
+
+def job_key(mode,op,meta):
+    return (MODES.index(mode)+1,13 if op=='stability' else meta['round'],
+            0 if op=='stability' else OPS.index(op),meta['position'])
+
+
+def stages(plan,data):
+    import re
+    from scaling import check_target
+    trace=plan['_timeline']
+    name=next(iter(plan['engines']))
+    source=plan['fleet']
+    stages=data.get('stages',[])
+    if 'slot' not in source:
+        require(not stages,'unexpected stages')
+        return []
+    require(stages,'missing window checkpoints')
+    offset=0
+    epoch=-1
+    for stage in stages:
+        count=stage['count']
+        placement=stage['placement']
+        host=placement['host']
+        names=placement['members']
+        require(type(count) is int and count>0 and offset+count<=len(trace) and
+                stage['first']==list(trace[offset][0]) and stage['last']==list(trace[offset+count-1][0]) and
+                re.fullmatch('[a-f0-9]{64}',stage['head']),'invalid stage boundary')
+        require(type(placement['epoch']) is int and placement['epoch']>epoch and
+                name in names and sorted(set(names))==names and set(names)<=set(host['members']) and
+                host['binaries'][name]==plan['engines'][name]['sha256'],'invalid stage assignment')
+        if host['slot']!=source['slot']:
+            check_target(source,host,name)
+        else:
+            require(host=={k:v for k,v in source.items() if k!='policy'},'changed host evidence')
+        epoch=placement['epoch']
+        offset+=count
+    require(offset==len(trace),'incomplete stage coverage')
+    return stages
+
+
+def check_stages(plans):
+    hosts={}
+    runs={}
+    slots={}
+    groups={}
+    for n,p in plans.items():
+        offset=0
+        require(p.get('_stages'),'mixed checkpoint protocols')
+        for stage in p['_stages']:
+            assignment=stage['placement']
+            host=assignment['host']
+            slot=host['slot']
+            epoch=assignment['epoch']
+            members=assignment['members']
+            require(hosts.setdefault(slot,host)==host and set(members)<=plans.keys(),'invalid host membership')
+            require(groups.setdefault((epoch,slot),members)==members,'conflicting host assignments')
+            for member in members:
+                require(slots.setdefault((epoch,member),slot)==slot,'two owners for service')
+            order=runs.setdefault((epoch,slot),[])
+            stop=offset+stage['count']
+            first=host.get('first',[])
+            later=n not in first
+            wave=[member for member in members if (member not in first)==later]
+            for key,start,end in p['_timeline'][offset:stop]:
+                order.append(((later,key),rotation(wave,key).index(n),start,end))
+            offset=stop
+    compare_baselines(hosts)
+    last={}
+    for (_,slot),order in sorted(runs.items()):
+        for _,_,start,end in sorted(order):
+            require(last.get(slot,0)<=start<end,'overlap or wrong host rotation')
+            last[slot]=end
+
+
+def check_rotation(plans):
+    if any(p.get('_stages') for p in plans.values()):
+        return check_stages(plans)
+    for name,p in plans.items():
+        names=p['fleet'].get('members',[name])
+        require(name in names and names==sorted(set(names)) and all(
+            n in plans and plans[n]['fleet']==p['fleet'] for n in names),'incomplete host assignment')
+        if name!=names[0] or len(names)==1:
+            continue
+        order=[]
+        for n in names:
+            for key,start,end in plans[n]['_timeline']:
+                order.append((key,rotation(names,key).index(n),start,end))
+        last=0
+        for _,_,start,end in sorted(order):
+            require(last<=start<end,'overlap or wrong host rotation')
+            last=end
+
+
 def compare_baselines(reports):
     first=next(iter(reports.values()))
     for name,r in reports.items():
         validate_baseline(r['baseline'])
+        for k in ('modules','drivers','tool','first','l3_domains'):
+            require(r.get(k)==first.get(k),f'{name}: inconsistent {k}')
         for k in ('campaign','environment','devices','client','groups','rust'):
             require(r[k]==first[k],f'{name}: inconsistent {k}')
+    hosts={tuple(r.get('members',[n])):r for n,r in reports.items()}
     for k in BASE:
-        middle=median(r['baseline'][k] for r in reports.values())
+        middle=median(r['baseline'][k] for r in hosts.values())
         # Latency varies more than CPU. Reject large outliers before launching services.
         factor=1.25 if k in ('cpu_events_s','memory_mib_s') else 2
         for name,r in reports.items():
@@ -217,7 +357,7 @@ def jobs(plan,mode):
     yield 'stability',c,dict(arm=name,case=c['name'],round=1,position=1,control=False)
 
 
-def additional(cfg,plan,raw):
+def additional(cfg,plan,raw,journal=None):
     name=next(iter(plan['engines']))
     results={}
     for mode in MODES:
@@ -228,25 +368,28 @@ def additional(cfg,plan,raw):
         entry=dict(status='ok',windows=[])
         results[mode]=entry
         if mode!='memory':
-            path=raw/(mode+'-recovery')
-            path.mkdir()
-            started=time.time_ns()
-            try:
-                recovery=measure.window(dict(cfg,recover_only=True),engine,None,path)
-            except (ValueError,OSError,EOFError,subprocess.TimeoutExpired) as exc:
-                # A failed mode stays visible. Never substitute memory results.
-                entry.update(status='recovery_failed',error=type(exc).__name__)
+            key=(MODES.index(mode)+1,0,0,0)
+            def recover_once(path):
+                started=time.time_ns()
+                try:
+                    result=measure.window(dict(cfg,recover_only=True),engine,None,path)
+                except (ValueError,OSError,EOFError,subprocess.TimeoutExpired) as exc:
+                    result=dict(error=type(exc).__name__)
+                return dict(result,started_ns=started,ended_ns=time.time_ns())
+            ident=mode+'-recovery'
+            if journal:
+                recovery=yield from journal.step(key,ident,recover_once)
+            else:
+                yield key
+                (raw/ident).mkdir()
+                recovery=recover_once(raw/ident)
+            entry['recovery']=recovery
+            if 'error' in recovery:
+                entry.update(status='recovery_failed',error=recovery['error'])
                 continue
-            entry['recovery']=dict(recovery,started_ns=started,ended_ns=time.time_ns())
         for i,(op,case,meta) in enumerate(jobs(plan,mode)):
-            path=raw/f'{mode}-{i:03d}'
-            path.mkdir()
-            row=dict(meta,started_ns=time.time_ns())
-            row.update(measure.window(cfg,engine,case,path))
-            row['ended_ns']=time.time_ns()
-            bench.write(path/'receipt.json',row)
-            proof=audit.sanitize(row,*[json.loads((path/(k+'.json')).read_bytes()) for k in ('measure','warmup')])
-            proof['row']['control']=meta['control']
+            proof=yield from checkpoint.window(journal,job_key(mode,op,meta),raw/f'{mode}-{i:03d}',
+                                               cfg,engine,case,meta)
             entry['windows'].append(proof)
             print(name,mode,op,i,flush=True)
     return results
@@ -316,13 +459,14 @@ def analyze(plan,data,manifest,last):
 
 
 def report(dst,plans):
+    check_rotation(plans)
     compare_baselines({n:p['fleet'] for n,p in plans.items()})
     first=next(iter(plans.values()))
     require(all(p.get('tool')==first.get('tool') for p in plans.values()),'different benchmark sources')
     output={}
     for name,p in plans.items():
         require('_results' in p and list(p['engines'])==[name],'missing fixed-host evidence')
-        output[name]=dict(baseline=p['fleet']['baseline'],modes=p['_results'])
+        output[name]=dict(baseline=p['fleet']['baseline'],modes=p['_results'],stages=p.get('_stages',[]))
     bench.write(dst/'fleet.json',output)
     with (dst/'persistence.csv').open('w',encoding='utf8',newline='') as stream:
         writer=csv.writer(stream)
@@ -341,9 +485,18 @@ def render(resp):
     from html import escape
     from pages import replace
     replace(resp/'methods.html','</section>', '''<p data-en="The 3 s windows above apply to memory mode. At the maximum CPU tier, everysec uses 8 s and always uses 5 s. Each supported scenario has 12 scored rounds and two A/A repeats. Each mode also runs a separate 5-minute MIX outside the composite.">上述 3 秒窗口用于内存模式。持久化在最高核数档测量，everysec 每窗 8 秒，always 每窗 5 秒。每项 12 轮另加两次 A/A 对照。各模式另测 5 分钟持续混合读写，不计入综合前沿。</p>
-<p data-en="Each service stays on its own host. CPU and memory baselines must be within a factor of 1.25 of the fleet median, storage within a factor of 2. Host differences can still affect results. Recovery measures process termination, not power loss.">每库固定使用一台同规格独立实例。CPU 和内存基线与组内中位数的比值须在 0.8–1.25 之间，存储须在 0.5–2 之间。机器个体差异仍可能影响结果。恢复测试模拟进程终止，不模拟断电。</p></section>''')
+<p data-en="Services can move between matched hosts at committed window boundaries. Services on the same host take turns. CPU and memory baselines must be within a factor of 1.25 of the fleet median, storage within a factor of 2. Host differences can still affect results. Recovery measures process termination, not power loss.">各库可在完成窗口并保存检查点后迁移至同规格机器，同机服务按窗口轮换。CPU 和内存基线与组内中位数的比值须在 0.8–1.25 之间，存储须在 0.5–2 之间。机器个体差异仍可能影响结果。恢复测试模拟进程终止，不模拟断电。</p></section>''')
     root=resp/'measurements'
     hosts=json.loads((root/'fleet.json').read_bytes())
+    initial=next(iter(hosts.values())).get('stages',[])
+    if initial:
+        settings=initial[0]['placement']['host']
+        metadata=''
+        if settings.get('l3_domains'):
+            metadata+='<p data-en="Server and client occupy disjoint L3 cache domains.">服务端和客户端独占不同的 L3 缓存域。</p>'
+        if settings.get('first'):
+            metadata+='<p><span data-en="First group on each host">各机优先测量组</span> · '+escape(', '.join(settings['first']))+'</p>'
+        replace(resp/'methods.html','</section>',metadata+'</section>')
     options={mode:[dict(values,db=n,case=op) for n,h in hosts.items()
                    for op,values in h['modes'][mode].get('cases',{}).items()] for mode in MODES[1:]}
     controls='<label><span data-en="Mode">模式</span> <select data-mode>'
@@ -376,5 +529,10 @@ def render(resp):
     html+='<h3 data-en="Process crash recovery · SIGKILL, no power cut">进程崩溃恢复 · SIGKILL，未模拟断电</h3>'
     html+=table(['Server','Mode','Evidence','ACK','Missing','Corrupt','Restart ms'],recovery)
     html+='<h3 data-en="Host baselines">机器基线</h3>'+table(['Server',*BASE],[[n,*[h['baseline'][k] for k in BASE]] for n,h in hosts.items()])
+    stages=[[n,s['placement']['epoch'],s['placement']['host']['slot'][:8],s['count'],s['head'][:12]]
+            for n,h in hosts.items() for s in h['stages']]
+    if stages:
+        html+='<h3 data-en="Execution stages and checkpoints">执行阶段与检查点</h3>'+table(
+            ['Server','Stage','Host ID','Windows + probes','Chain SHA-256 (prefix)'],stages)
     html+='<a download href="measurements/fleet.json">JSON ↓</a>'
     replace(resp/'results.html','</section>',html+'</section>')
