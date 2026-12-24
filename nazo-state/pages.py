@@ -79,8 +79,8 @@ def build(src, out):
         for batch, proof, services in evidence:
             block += ('<article class="seal"><h3>'+services+' · RFC 3161</h3><p>'+proof['plan_utc']+
                       ' → '+proof['result_utc']+'</p><code>'+proof['completion_sha256']+'</code>'
-                      '<p><a href="measurements/'+batch+'/verification.json">Verification ↗</a> · '
-                      '<a href="measurements/'+batch+'/report/quality.json">Quality ↗</a></p></article>')
+                      '<p><a href="measurements/'+batch+'/verification.json"><span data-en="Verification">核验记录</span> ↗</a> · '
+                      '<a href="measurements/'+batch+'/report/quality.json"><span data-en="Quality checks">质量检查记录</span> ↗</a></p></article>')
         replace(out/'resp'/'trust.html','<!-- verified -->','<!-- verified -->'+block)
     for name in ('correctness','resp'):
         folder = src/name/'public'
