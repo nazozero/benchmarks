@@ -4,7 +4,7 @@
 <title>运行指南 · nazozero / benchmarks</title>
 <meta name="description" content="RESP 数据库正确性验证与可复现性能测试。公开方法、逐项结果与 Linux 运行指南。">
 <link rel="icon" href="../mark.svg"><link rel="stylesheet" href="../site.css?v=4">
-<script defer src="../site.js?v=5"></script>
+<script defer src="../site.js?v=6"></script>
 </head><body data-section="3">
 <header class="top"><div class="container bar">
 <a class="brand" href="../"><img src="../mark.svg" width="32" height="32" alt="">nazozero <span>/</span> <b>benchmarks</b></a>
@@ -17,12 +17,13 @@
 <section id="setup"><h2><span data-en="Before you start">准备环境</span></h2><p><span data-en="Use Git, Python 3.11 or later, OpenSSL 3 and readable procfs, sysfs and cgroup CPU statistics. The runner allocates separate server and client cores automatically. Incremental runs also need Rust 1.70+.">需要 Git、Python 3.11 或更新版本、OpenSSL 3 和可读的 procfs、sysfs、cgroup CPU 统计。工具按可用资源自动分配独立的服务端和客户端核心。增量模式还需 Rust 1.70+。</span></p><div class="terminal"><code>git clone --depth 1 https://github.com/nazozero/benchmarks.git</code><button class="copy"><span data-en="Copy">复制</span></button></div>
 <p><span data-en="The script does not install servers. Prepare the official builds and the specified memtier_benchmark version on PATH.">脚本不会安装服务。按官方说明准备服务端和指定版本的 memtier_benchmark，并加入 PATH。</span></p><a href="https://github.com/nazozero/benchmarks/tree/main/nazo-state"><span data-en="Executable names and version requirements">查看程序名称与版本要求</span> ↗</a></section>
 <section id="performance"><h2><span data-en="Run performance benchmarks">执行性能基准</span></h2><h3><span data-en="Preview incremental workloads">预览增量计划</span></h3>
-<p><span data-en="Verify archived evidence and list reusable and pending workloads for each server. This does not start any servers.">核验归档证据，按服务列出可复用和待测场景。此命令不会启动服务。</span></p>
+<p><span data-en="Verify archived evidence and preview reuse. When thread calibration is pending, the preview lists candidates. No servers are started.">核验归档证据并预览复用情况。需要校准的服务会列出候选线程数。此命令不启动服务。</span></p>
 <div class="terminal"><code>bash benchmarks/nazo-state/run-eight.sh --incremental</code><button class="copy"><span data-en="Copy">复制</span></button></div>
 <h3><span data-en="Measure pending workloads">增量补测</span></h3>
 <p><span data-en="This command starts temporary servers. A new binary gets its own measurements. The incremental suite has no two-hour cap. Serve only the site/ directory from the output.">此命令会启动临时服务。新版本独立测量，其他服务可复用匹配的历史结果。增量模式不限两小时。预览报告时只提供输出目录中的 site/。</span></p>
 <div class="terminal"><code>bash benchmarks/nazo-state/run-eight.sh --incremental --run batch-01</code><button class="copy"><span data-en="Copy">复制</span></button></div>
 <p><span data-en="New runs flag client utilization above 95%. Exactly 95% is within the threshold. Diagnostic notes and statistical tests do not hide measurements from the observed frontier.">新测试在客户端繁忙度超过 95% 时记录提示，正好 95% 不触发。诊断记录与统计判胜不影响观测前沿展示。</span></p>
+<p><span data-en="Redis and Valkey tune I/O threads, and KeyDB tunes server workers. Each CPU tier uses one setting selected by pipelined GET and mixed reads/writes. Calibration trials do not count toward results.">Redis 和 Valkey 自动校准 I/O 线程，KeyDB 校准服务工作线程。每个核数档通过流水线 GET 和混合读写选定统一配置，校准试跑不计入正式成绩。</span></p>
 <h3><span data-en="Preview the time-budgeted base suite">预览限时基础矩阵</span></h3><p><span data-en="This checks the environment, executable paths and planned window count without starting servers.">此命令只检查环境、程序路径和预计窗口数，不启动服务。</span></p><div class="terminal"><code>python3 -B benchmarks/nazo-state/auto.py --preset nazo redis valkey kevy kividb dragonfly keydb garnet --scope full</code><button class="copy"><span data-en="Copy">复制</span></button></div>
 <h3><span data-en="Run the base suite">运行基础矩阵</span></h3><p><span data-en="This starts temporary services and generates load. The base suite uses a two-hour budget. If the full preset cannot run, the tool explains why.">以下命令会启动临时服务并产生负载。基础矩阵采用两小时预算。若无法完成所选预设，工具会说明原因。</span></p><div class="terminal"><code>bash benchmarks/nazo-state/run-eight.sh</code><button class="copy"><span data-en="Copy">复制</span></button></div>
 <p class="note"><span data-en="By default the runner checks public GitHub releases and sends plan and completion digests to FreeTSA. For offline execution append the following to the preflight command">默认查询 GitHub 公开发行资产，向 FreeTSA 发送计划和完成清单的 SHA-256 摘要申请时间戳。需要离线时，在上方预检命令末尾追加</span> <code>--offline --run results-001</code><span data-en=".">。</span></p>
