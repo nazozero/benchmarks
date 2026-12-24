@@ -261,7 +261,8 @@ def execute(args,cfg,missing):
         facts=datasets.capture(machine)
         binary,identity=compile_client(temp,datasets.RUST)
         cfg['dataset_client']=str(binary)
-        plan['dataset']=dict(facts=facts,sizes=datasets.sizes(machine,facts),driver=identity)
+        plan['dataset']=dict(facts=facts,sizes=datasets.sizes(machine,facts),driver=identity,
+                             bulk=datasets.bulk_settings(machine['client']))
         plan['cases'].extend(inc.dataset_cases(plan))
         print('Dataset sizing (bytes):', plan['dataset']['sizes'],file=sys.stderr)
         calibrate=restore_tuning(plan,cfg,previous_plans)

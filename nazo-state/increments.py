@@ -51,7 +51,12 @@ def dataset_cases(plan):
     require(info['sizes']==datasets.sizes(plan['machine'],info['facts']), 'incorrect dataset sizing')
     require(all(re.fullmatch('[a-f0-9]{64}', info['driver'][k]) for k in ('source','binary')),
             'invalid dataset driver')
-    return datasets.workloads(len(plan['environment']['server']),info['sizes'])
+    cases=datasets.workloads(len(plan['environment']['server']),info['sizes'])
+    if 'bulk' in info:  # Earlier signed plans used the Python loader.
+        require(info['bulk']==datasets.bulk_settings(plan['environment']['client']), 'wrong bulk settings')
+        for case in cases:
+            case['bulk']=info['bulk']
+    return cases
 
 
 def key(plan, name, case):

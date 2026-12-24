@@ -439,7 +439,7 @@ def window(plan, engine, case, out):
                     available = hardware.snapshot()['memory']['MemAvailable']
                     require(min([available,*datasets.headroom()]) >= 2*case['keys']*case['value_bytes'],
                             'insufficient memory for frozen dataset')
-                    query(port,datasets.records(case,True))
+                    preload=datasets.transfer(plan,case,port,folder,out,'preload')
                     checks = [(['DBSIZE'],case['keys'])]
                 else:
                     checks = extended.prepare(port,case,program)
@@ -452,7 +452,10 @@ def window(plan, engine, case, out):
                 receipt = run('measure',[],case['seconds'])
                 check_owner(server,port,plan['server_cpus'])
                 if dataset:
-                    receipt['changed_keys']=datasets.check(port,case,receipt['completed'])
+                    query(port,checks)
+                    verified=datasets.transfer(plan,case,port,folder,out,'verify')
+                    datasets.verify_changes(case,receipt['completed'],verified['changed'])
+                    receipt.update(changed_keys=verified['changed'],bulk=dict(preload=preload,verify=verified))
                 else:
                     query(port,checks)
                 return dict(receipt,server=argv,verified=case['keys'],

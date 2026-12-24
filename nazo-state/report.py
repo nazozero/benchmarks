@@ -73,6 +73,13 @@ def observation(row, meta, case, engine, raw, warm):
     custom = case.get('family') in ('extended','dataset')
     if case.get('family')=='dataset':
         import datasets
+        if 'bulk' in case:
+            for phase in ('preload','verify'):
+                datasets.check_transfer(case,phase,row['bulk'][phase])
+            require(row['bulk']['verify']['changed']==row['changed_keys'],'wrong overwrite record')
+            bulk_ns=sum(row['bulk'][phase]['elapsed_ns'] for phase in ('preload','verify'))
+            require(row['ended_ns']-row['started_ns']>=bulk_ns+raw['elapsed_ns']+warm['elapsed_ns'],
+                    'bulk phases overlap measured work')
         datasets.verify_changes(case,row['completed'],row['changed_keys'])
     if custom:
         import extended

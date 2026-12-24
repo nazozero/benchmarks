@@ -44,6 +44,10 @@ def fake_proof(case,meta,i):
              thread_samples=[[0,{'1':5}],[1500000000,{'1':70}]],hz=100)
     if case['family']=='dataset':
         row['changed_keys']=int(case['op']=='MIX')
+        if 'bulk' in case:
+            row['bulk']={phase:dict(case['bulk'],checked=case['keys'],elapsed_ns=100,
+                              changed=row['changed_keys'] if phase=='verify' else 0)
+                         for phase in ('preload','verify')}
     proof=audit.sanitize(row,measure,phase(1))
     proof['row']['control']=meta['control']
     return proof
@@ -62,6 +66,19 @@ class Matrix(unittest.TestCase):
             with patch.object(Path,'glob',return_value=[root]):
                 self.assertEqual(datasets.cache_bytes(0),('0-15',32*datasets.MIB))
 
+    def test_bulk_receipt(self):
+        settings=datasets.bulk_settings(range(32))
+        self.assertEqual(settings,dict(workers=8,depth=256))
+        self.assertEqual(datasets.bulk_settings(range(2))['workers'],2)
+        case=dict(keys=4096,bulk=settings)
+        receipt=dict(settings,checked=4096,changed=0,elapsed_ns=100)
+        datasets.check_transfer(case,'preload',receipt)
+        for field in ('workers','depth','checked','elapsed_ns'):
+            with self.assertRaises(ValueError):
+                datasets.check_transfer(case,'verify',{**receipt,field:0})
+        with self.assertRaises(ValueError):
+            datasets.check_transfer(case,'preload',dict(receipt,changed=1))
+
     def test_dataset_sizes(self):
         mb=datasets.MIB
         m=dict(server=[0,1],before={'memory':{'MemAvailable':8192*mb}},ram=8192*mb,limit=None)
@@ -79,9 +96,7 @@ class Matrix(unittest.TestCase):
         cases=datasets.workloads(16,s)
         self.assertEqual(len(cases),6)
         for c in cases:
-            cmd,_=next(datasets.records(c,True))
-            self.assertEqual(len(cmd[2]),1024)
-            self.assertEqual(cmd[1],cmd[2][:8])
+            self.assertEqual(c['value_bytes'],1024)
             if c['op']=='MIX':
                 with self.assertRaises(ValueError):
                     datasets.verify_changes(c,20,0)
@@ -305,7 +320,7 @@ class Replay(unittest.TestCase):
     def include_pairs(self):
         p=self.p
         facts=dict(l3=[['0-15',32*datasets.MIB]]*16,remaining=[])
-        p['dataset']=dict(facts=facts,sizes=datasets.sizes(p['machine'],facts),
+        p['dataset']=dict(facts=facts,bulk=datasets.bulk_settings(p['machine']['client']),sizes=datasets.sizes(p['machine'],facts),
                           driver=dict(binary='f'*64,source=digest(datasets.RUST)))
         p['cases'].extend(inc.dataset_cases(p))
         p['reuse'],p['pending']=inc.select(p,self.records)

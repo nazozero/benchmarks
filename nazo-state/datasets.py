@@ -1,9 +1,10 @@
 """Size matched RESP working sets from the server CPU allocation."""
 from pathlib import Path
+import json
 import re
 
 import hardware
-from measure import controller_groups, query, require
+from measure import controller_groups, launch, require, stop
 
 RUST = Path(__file__).with_name('dataset.rs')
 MIB = 1 << 20
@@ -77,22 +78,32 @@ def workloads(cores, size):
     return result
 
 
-def records(case, preload):
-    for i in range(case['keys']):
-        key = f'{i:08x}'.encode()
-        value = key+b'0'+b'x'*1015
-        if preload:
-            yield ['SET',key,value], b'OK'
-        else:
-            expected = (value,key+b'1'+b'x'*1015) if case['op']=='MIX' else value
-            yield ['GET',key], expected
+def bulk_settings(client):
+    return dict(workers=min(8,len(client)),depth=256)
 
 
-def check(port, case, count):
-    query(port,[(['DBSIZE'],case['keys'])])
-    changed = query(port,records(case,False))
-    verify_changes(case,count,changed)
-    return changed
+def check_transfer(case, phase, data):
+    require(data['checked']==case['keys'] and data['elapsed_ns']>0 and
+            all(data[k]==v for k,v in case['bulk'].items()), 'incomplete dataset '+phase)
+    if phase=='preload':
+        require(data['changed']==0,'unexpected preload changes')
+
+
+def transfer(plan, case, port, folder, out, phase):
+    cmd=[plan['dataset_client'],str(port),'0',str(case['bulk']['workers']),
+         str(case['keys']),case['op'],str(case['seed']),phase]
+    (out/(phase+'.argv')).write_text(json.dumps(cmd))
+    dest=out/(phase+'.json')
+    with dest.open('wb') as trace:
+        proc=launch(cmd,plan['client_cpus'],folder,trace)
+        try:
+            require(proc.wait(timeout=900)==0, 'dataset '+phase+' failed')
+        finally:
+            if proc.poll() is None:
+                stop(proc)
+    data=json.loads(dest.read_bytes())
+    check_transfer(case,phase,data)
+    return data
 
 
 def verify_changes(case,count,changed):

@@ -51,6 +51,85 @@ fn request(
     buf.write_all(b"\r\n").unwrap();
     1100 - buf.len()
 }
+fn validate_value(reply: &[u8], key: &[u8; 8], mix: bool) {
+    assert_eq!(&reply[..7], b"$1024\r\n");
+    assert_eq!(&reply[7..15], key);
+    assert!(reply[15] == b'0' || (mix && reply[15] == b'1'));
+    assert!(&reply[16..1031] == &[b'x'; 1015], "corrupt payload");
+    assert_eq!(&reply[1031..], b"\r\n");
+}
+
+// Untimed phases only. A worker owns a disjoint range and drains each
+// bounded batch before sending the next one.
+const DEPTH: usize = 256;
+
+fn transfer(
+    sock: &mut (impl Read + Write),
+    range: std::ops::Range<u64>,
+    load: bool,
+    mix: bool,
+) -> (u64, u64) {
+    let mut req = [0; 1100];
+    let mut value = [b'x'; 1024];
+    value[8] = b'0';
+    let mut keys = [[0; 8]; DEPTH];
+    let mut send = Vec::with_capacity(DEPTH * req.len());
+    let width = if load { 5 } else { 1033 };
+    let mut recv = vec![0; DEPTH * width];
+    let (mut checked, mut changed) = (0, 0);
+    for base in range.clone().step_by(DEPTH) {
+        let count = (range.end - base).min(DEPTH as u64) as usize;
+        send.clear();
+        for (j, key) in keys[..count].iter_mut().enumerate() {
+            let len = request(&mut req, key, &mut value, base + j as u64, load);
+            send.extend_from_slice(&req[..len]);
+        }
+        sock.write_all(&send).unwrap();
+        let replies = &mut recv[..count * width];
+        sock.read_exact(replies).unwrap();
+        for (key, reply) in keys[..count].iter().zip(replies.chunks_exact(width)) {
+            if load {
+                assert_eq!(reply, b"+OK\r\n");
+            } else {
+                validate_value(reply, key, mix);
+                changed += u64::from(reply[15] == b'1');
+            }
+            checked += 1;
+        }
+    }
+    (checked, changed)
+}
+
+fn partition(n: u64, workers: u64, i: u64) -> std::ops::Range<u64> {
+    n * i / workers..n * (i + 1) / workers
+}
+
+fn bulk(port: u16, n: u64, workers: u64, load: bool, mix: bool) {
+    assert!((1..=8).contains(&workers) && workers <= n);
+    let start = Instant::now();
+    let mut handles = Vec::new();
+    for i in 0..workers {
+        let range = partition(n, workers, i);
+        handles.push(std::thread::spawn(move || {
+            let timeout = Duration::from_secs(30);
+            let mut sock =
+                TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), timeout).unwrap();
+            sock.set_nodelay(true).unwrap();
+            sock.set_read_timeout(Some(timeout)).unwrap();
+            sock.set_write_timeout(Some(timeout)).unwrap();
+            transfer(&mut sock, range, load, mix)
+        }));
+    }
+    let (mut checked, mut changed) = (0, 0);
+    for handle in handles {
+        let (count, writes) = handle.join().unwrap();
+        checked += count;
+        changed += writes;
+    }
+    assert_eq!(checked, n);
+    println!("{{\"checked\":{checked},\"changed\":{changed},\"workers\":{workers},\"depth\":{DEPTH},\"elapsed_ns\":{}}}",start.elapsed().as_nanos());
+}
+
 fn main() {
     let a: Vec<_> = std::env::args().collect();
     let port: u16 = a[1].parse().unwrap();
@@ -61,6 +140,11 @@ fn main() {
     let mix = a[5] == "MIX";
     let hot = a[5] == "HOT";
     let seed: u64 = a[6].parse().unwrap();
+    match a[7].as_str() {
+        "preload" | "verify" => return bulk(port, n, clients as u64, a[7] == "preload", mix),
+        "measure" | "warmup" => (),
+        _ => panic!("unknown phase"),
+    }
     let measured = a[7] == "measure";
     let per = if mix { 20 } else { 1 };
     let ready = Arc::new(Barrier::new(clients));
@@ -98,11 +182,7 @@ fn main() {
                     if write {
                         assert_eq!(&reply[..5], b"+OK\r\n");
                     } else {
-                        assert_eq!(&reply[..7], b"$1024\r\n");
-                        assert_eq!(&reply[7..15], &key);
-                        assert!(reply[15] == b'0' || (mix && measured && reply[15] == b'1'));
-                        assert_eq!(&reply[16..1031], &value[9..]);
-                        assert_eq!(&reply[1031..], b"\r\n");
+                        validate_value(&reply, &key, mix && measured);
                     }
                     *hist.entry(us as u64).or_default() += 1;
                 }
@@ -157,4 +237,89 @@ fn framing() {
         "x".repeat(1015)
     );
     assert_eq!(&req[..n], wire.as_bytes());
+}
+
+#[cfg(test)]
+mod pipeline {
+    use super::*;
+    struct Wire<'a> {
+        input: &'a [u8],
+        batches: Vec<Vec<u8>>,
+    }
+    impl Read for Wire<'_> {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            let len = b.len().min(137);
+            self.input.read(&mut b[..len])
+        }
+    }
+    impl Write for Wire<'_> {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.batches.push(b.to_vec());
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    fn reply(i: u64, marker: u8) -> Vec<u8> {
+        format!("$1024\r\n{i:08x}{marker}{}\r\n", "x".repeat(1015)).into_bytes()
+    }
+    #[test]
+    fn full_coverage() {
+        for workers in 1..=8 {
+            assert!((0..workers)
+                .flat_map(|i| partition(4096, workers, i))
+                .eq(0..4096));
+        }
+        let replies = b"+OK\r\n".repeat(257);
+        let mut sock = Wire {
+            input: &replies,
+            batches: vec![],
+        };
+        assert_eq!(transfer(&mut sock, 5..262, true, false), (257, 0));
+        assert_eq!(sock.batches.len(), 2);
+        assert_eq!(sock.batches[0].len(), 256 * sock.batches[1].len());
+        assert_eq!(
+            sock.batches[1],
+            format!(
+                "*3\r\n$3\r\nSET\r\n$8\r\n00000105\r\n$1024\r\n000001050{}\r\n",
+                "x".repeat(1015)
+            )
+            .as_bytes()
+        );
+        let data: Vec<_> = (5..262).flat_map(|i| reply(i, (i % 2) as u8)).collect();
+        let mut sock = Wire {
+            input: &data,
+            batches: vec![],
+        };
+        assert_eq!(transfer(&mut sock, 5..262, false, true), (257, 129));
+        assert!(sock.input.is_empty());
+        assert_eq!(sock.batches[1], b"*2\r\n$3\r\nGET\r\n$8\r\n00000105\r\n");
+    }
+    #[test]
+    fn fail_closed() {
+        let mut corrupt = reply(0, 0);
+        corrupt[1030] = b'y';
+        for (data, load) in [
+            (corrupt, false),
+            (reply(1, 0), false),
+            (reply(0, 1), false),
+            (reply(0, 0)[..1032].to_vec(), false),
+            (b"$-1\r\n".to_vec(), false),
+            (b"-NO\r\n".to_vec(), true),
+        ] {
+            assert!(std::panic::catch_unwind(|| {
+                transfer(
+                    &mut Wire {
+                        input: &data,
+                        batches: vec![],
+                    },
+                    0..1,
+                    load,
+                    false,
+                )
+            })
+            .is_err());
+        }
+    }
 }
