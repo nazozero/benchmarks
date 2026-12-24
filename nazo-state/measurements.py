@@ -100,7 +100,10 @@ def build(src, dst):
         writer = csv.DictWriter(stream, fieldnames=rows[0])
         writer.writeheader()
         writer.writerows(rows)
-    template = Path(__file__).with_name('measurements.html').read_text(encoding='utf8')
-    (dst/'index.html').write_text(template.replace('DATA_HERE', json.dumps(rows).replace('<',r'\u003c')),
-                                  encoding='utf8')
+    (dst/'summary.json').write_bytes(json.dumps(rows, separators=(',', ':'), allow_nan=False).encode())
+    shutil.copyfile(Path(__file__).with_name('measurements.js'), dst/'chart.js')
+    (dst/'index.html').write_text(
+        '<!doctype html><meta charset="utf-8"><title>RESP</title>'
+        '<meta http-equiv="refresh" content="0;url=../#results">'
+        '<a href="../#results">测试结果 · Results</a>', encoding='utf8')
     return evidence

@@ -66,11 +66,7 @@ def build(src, out):
         require(not measured.is_symlink(), 'invalid measurements')
         evidence = measurements.build(measured, out/'resp'/'measurements')
         if not (src/'resp'/'public').exists():
-            (out/'resp'/'results.html').write_text(
-                '<section data-page="results"><div class="actions"><a class="btn" href="measurements/">'
-                '<span data-en="Open full report">打开完整报告</span> ↗</a>'
-                '<a href="measurements/eight48.csv">CSV ↓</a></div>'
-                '<iframe title="RESP benchmark" src="measurements/" style="width:100%;height:1240px;border:0"></iframe></section>')
+            shutil.copyfile(Path(__file__).with_name('measurements.html'), out/'resp'/'results.html')
             replace(out/'index.html','<span class="state muted"><span data-en="No results yet">暂无实测结果</span>',
                     '<span class="state"><span data-en="8 servers · 12 rounds">八库实测 · 12 轮</span>')
             replace(out/'index.html','href="resp/#methods"><span data-en="Explore methods">了解测试方法',
@@ -80,7 +76,12 @@ def build(src, out):
             block += ('<article class="seal"><h3>'+services+' · RFC 3161</h3><p>'+proof['plan_utc']+
                       ' → '+proof['result_utc']+'</p><code>'+proof['completion_sha256']+'</code>'
                       '<p><a href="measurements/'+batch+'/verification.json"><span data-en="Verification">核验记录</span> ↗</a> · '
-                      '<a href="measurements/'+batch+'/report/quality.json"><span data-en="Quality checks">质量检查记录</span> ↗</a></p></article>')
+                      '<a href="measurements/'+batch+'/report/quality.json"><span data-en="Quality checks">质量检查记录</span> ↗</a></p>')
+            block += '<details><summary data-en="Download evidence">下载核验材料</summary>'
+            for name in (*measurements.FILES, *publication.PROOFS):
+                path = ('report/' if name in measurements.FILES else '') + name
+                block += f'<a download href="measurements/{batch}/{path}">{name}</a> '
+            block += '</details></article>'
         replace(out/'resp'/'trust.html','<!-- verified -->','<!-- verified -->'+block)
     for name in ('correctness','resp'):
         folder = src/name/'public'
