@@ -47,9 +47,10 @@ function summarize(rows, selected) {
 }
 
 function plot(svg, points, selected, say) {
-  const width = svg.clientWidth;
+  const figure=svg.closest('figure'), tip=figure.querySelector('.bench-tip');
+  tip.hidden=true;
+  const width=svg.clientWidth, height=svg.clientHeight;
   if (!width || !points.length) return;
-  const height = svg.clientHeight;
   svg.replaceChildren();
   const add = (tag,attrs,text) => {
     const el = document.createElementNS(svg.namespaceURI,tag);
@@ -58,52 +59,126 @@ function plot(svg, points, selected, say) {
     svg.append(el);
     return el;
   };
-  const left=62, right=width-31, top=24, bottom=height-34;
-  const ticks=width<520 ? 3 : 5;
+  const mode=figure.querySelector('[aria-pressed=true]').dataset.scale;
+  const lo=Math.min(...points.map(p=>p.y)), hi=Math.max(...points.map(p=>p.y));
+  const log=mode==='log'||(mode==='auto' && hi/lo>10);
+  const ticks=width<520?3:5;
   function scaleMax(max) {
-    const step = 10**Math.floor(Math.log10(max/ticks)-1);
+    const step=10**Math.floor(Math.log10(max/ticks)-1);
     return Math.ceil(max/step/ticks)*step*ticks;
   }
-  const xmax=selected ? scaleMax(Math.max(...points.map(p=>p.x))) : 100;
-  const ymax=scaleMax(Math.max(...points.map(p=>p.y)));
-  const yAt=value=>bottom-(bottom-top)*value/ymax;
-  const latencyUnit=selected && ymax>=10000 ? 1000 : 1;
-  const unit = selected ? (xmax>=1e6 ? 1e6 : 1000) : 1;
-  for(let i=0;i<=ticks;i++){
-    const x=left+(right-left)*i/ticks, y=yAt(ymax*i/ticks);
-    add('line',{x1:left,x2:right,y1:y,y2:y,class:'grid'});
-    add('text',{x:left-10,y:y+4,'text-anchor':'end'},format(ymax*i/ticks/latencyUnit)+(selected?'':'×'));
-    add('text',{x,y:bottom+22,'text-anchor':'middle'},format(xmax*i/ticks/unit)+(selected?'':'%'));
+  const xmax=selected?scaleMax(Math.max(...points.map(p=>p.x))):100;
+  const unit=selected?(xmax>=1e6?1e6:1000):1;
+  const ms=selected && scaleMax(hi)>=10000;
+  const latencyUnit=ms?'ms':'µs';
+  const latency=value=>(ms?value/1000:value).toLocaleString('en-US',{maximumFractionDigits:ms?4:2});
+  const delay=value=>latency(value)+(selected?' '+latencyUnit:'×');
+  const ymin=log?lo/1.15:0, ymax=log?hi*1.15:scaleMax(hi);
+  const top=23,bottom=height-34,right=width-27;
+  const yAt=v=>bottom-(bottom-top)*(log?Math.log(v/ymin)/Math.log(ymax/ymin):v/ymax);
+  const values=[];
+  if(log){
+    for(let e=Math.floor(Math.log10(ymin));e<=Math.floor(Math.log10(ymax));e++)
+      for(const m of [1,2,5]){
+        const v=m*10**e;
+        if(v>=ymin && v<=ymax && (!values.length || yAt(values.at(-1))-yAt(v)>30)) values.push(v);
+      }
   }
+  if(values.length<3){
+    values.length=0;
+    for(let i=0;i<=ticks;i++) values.push(log?ymin*(ymax/ymin)**(i/ticks):ymax*i/ticks);
+  }
+  const marks=values.map(v=>add('text',{x:0,y:yAt(v)+4,'text-anchor':'end'},latency(v)+(selected?'':'×')));
+  const left=Math.max(40,...marks.map(t=>Math.ceil(t.getBBox().width)+18));
+  marks.forEach((t,i)=>{
+    t.setAttribute('x',left-12);
+    const y=yAt(values[i]);
+    add('line',{x1:left,x2:right,y1:y,y2:y,class:'grid'});
+  });
+  for(let i=0;i<=ticks;i++)
+    add('text',{x:left+(right-left)*i/ticks,y:bottom+22,'text-anchor':'middle'},format(xmax*i/ticks/unit)+(selected?'':'%'));
   const dots=points.map(p=>({...p,cx:left+(right-left)*p.x/xmax,cy:yAt(p.y)}));
   add('polyline',{points:dots.filter(p=>p.front).map(p=>p.cx+','+p.cy).join(' '),
     fill:'none',stroke:'#138064','stroke-width':2});
   const labels=[];
+  const overlap=(a,b)=>a.x<b.x+b.w+6 && a.x+a.w+6>b.x && a.y<b.y+b.h+5 && a.y+a.h+5>b.y;
+  const obstacles=dots.map(d=>({x:d.cx-8,y:d.cy-8,w:16,h:16}));
   for(const p of dots){
-    const label=names[p.db], w=label.length*7.6+6;
-    const x=p.cx+w+12<width ? p.cx+11 : p.cx-w-11;
-    let y=p.cy;
-    for(let i=0;i<32;i++){
-      const trial=p.cy+Math.ceil(i/2)*18*(i%2?1:-1);
-      if(trial<10 || trial>bottom-5) continue;
-      if(labels.some(l=>x<l.x+l.w && x+w>l.x && Math.abs(trial-l.y)<18))continue;
-      if(dots.some(d=>d.cx>x-8 && d.cx<x+w+8 && Math.abs(d.cy-trial)<13))continue;
-      y=trial;break;
+    const label=add('text',{x:0,y:0,class:p.front?'front':'label'},names[p.db]);
+    const box=label.getBBox(), w=box.width,h=box.height;
+    const candidates=[];
+    for(const x of [p.cx+15,p.cx-w-15,p.cx-w/2]){
+      const safeX=Math.max(left,Math.min(width-w-5,x));
+      for(let y=5;y+h<=bottom-4;y+=3){
+        const rect={x:safeX,y,w,h};
+        if(labels.some(b=>overlap(rect,b))||obstacles.some(b=>overlap(rect,b)))continue;
+        const dx=Math.max(safeX-p.cx,p.cx-safeX-w,0);
+        candidates.push({...rect,cost:Math.hypot(dx,y+h/2-p.cy)+(dx<8?8:0)});
+      }
     }
-    labels.push({x,y,w});
-    if(y!==p.cy)add('line',{x1:p.cx,y1:p.cy,x2:x>p.cx?x:x+w,y2:y,stroke:'#97aba7'});
-    const dot=add('circle',{cx:p.cx,cy:p.cy,r:p.front?7:5,fill:p.front?'#07735a':'#617c87',stroke:'white','stroke-width':1.5});
-    const title=document.createElementNS(svg.namespaceURI,'title');
-    title.textContent=label+' · '+format(p.x)+(selected?' ops/s':'%')+' · P99 '+format(p.y)+(selected?' µs':'×');
-    dot.append(title);
-    add('text',{x,y:y+4,class:p.front?'front':'label'},label);
+    const pos=candidates.sort((a,b)=>a.cost-b.cost)[0];
+    if(pos){
+      labels.push(pos);
+      label.setAttribute('x',pos.x-box.x);
+      label.setAttribute('y',pos.y-box.y);
+      if(pos.cost>19){
+        const line=add('line',{x1:p.cx,y1:p.cy,x2:Math.max(pos.x,Math.min(pos.x+w,p.cx)),
+          y2:pos.y+h/2,stroke:'#91a9a5','pointer-events':'none'});
+        svg.insertBefore(line,svg.querySelector('polyline'));
+      }
+    }else label.remove();
+    const fields=[
+      [say('吞吐量','Throughput'),format(p.x)+(selected?' ops/s':'%')],
+      ['P50',delay(p.p50)],['P99',delay(p.y)],
+      [say('服务端 CPU','Server CPU'),format(p.cpu)+'%'],
+      [say('等效核数','Core equivalents'),format(p.cores)],
+      ['PSS',format(p.pss)+' MiB']
+    ];
+    const dot=add('circle',{cx:p.cx,cy:p.cy,r:p.front?7:5,fill:p.front?'#07735a':'#617c87',
+      stroke:'white','stroke-width':1.5,tabindex:0,role:'button',
+      'aria-label':[names[p.db],p.version,...fields.map(f=>f.join(' '))].join(', ')});
+    const show=()=>{
+      tip.replaceChildren();
+      const put=(tag,text)=>{
+        const el=document.createElement(tag);el.textContent=text;tip.append(el);
+      };
+      put('strong',names[p.db]);put('small',p.version);
+      for(const [key,value] of fields){put('span',key);put('b',value)}
+      tip.hidden=false;
+      const frame=figure.getBoundingClientRect(),area=svg.getBoundingClientRect();
+      const x=area.left-frame.left+p.cx,y=area.top-frame.top+p.cy;
+      const w=tip.offsetWidth,h=tip.offsetHeight;
+      const roomRight=x+w+20<figure.clientWidth;
+      const preferLeft=pos && pos.x>p.cx && x>w+22;
+      const side=roomRight&&!preferLeft?x+16:x-w-16;
+      const fit=side>5;
+      tip.style.left=Math.max(5,Math.min(figure.clientWidth-w-5,fit?side:x-w/2))+'px';
+      const minTop=area.top-frame.top;
+      const desired=fit?y-h/2:y>minTop+h+20?y-h-14:y+14;
+      tip.style.top=Math.max(minTop,Math.min(figure.clientHeight-h-4,desired))+'px';
+      svg.querySelector('.active')?.classList.remove('active');
+      dot.classList.add('active');
+    };
+    const hide=()=>{dot.classList.remove('active');tip.hidden=true};
+    for(const target of [dot,label]){
+      target.onpointerenter=e=>{if(e.pointerType==='mouse')show()};
+      target.onpointerleave=e=>{if(e.pointerType==='mouse')hide()};
+      target.onclick=show;
+    }
+    dot.onfocus=show;
+    dot.onblur=hide;
+    dot.onkeydown=e=>{
+      if(e.key==='Escape')hide();
+      if(e.key==='Enter'||e.key===' '){e.preventDefault();show()}
+    };
   }
-  const suffix=selected ? (unit===1e6?'M ops/s':'K ops/s') : '%';
-  const legend=svg.previousElementSibling.firstElementChild;
-  legend.textContent='P99 ('+(selected?(latencyUnit===1000?'ms':'µs'):'×')+') ↓ '+say('越低越好','Lower is better');
-  svg.nextElementSibling.textContent=say('吞吐量','Throughput')+' ('+suffix+') · '+say('越高越好','Higher is better')+' →';
+  const suffix=selected?(unit===1e6?'M ops/s':'K ops/s'):'%';
+  figure.querySelector('.bench-legend span').textContent='P99 ('+(selected?latencyUnit:'×')+') ↓ · '+
+    (log?say('对数刻度','Log scale'):say('线性刻度','Linear scale'));
+  figure.querySelector('figcaption').textContent=say('吞吐量','Throughput')+' ('+suffix+') · '+say('越高越好','Higher is better')+' →';
   svg.setAttribute('aria-label',say('观测前沿','Observed frontier')+' · '+points.filter(p=>p.front).map(p=>names[p.db]).join(', '));
 }
+
 
 export function mount(section,rows){
   const select=section.querySelector('select'), svg=section.querySelector('svg');
@@ -150,6 +225,19 @@ export function mount(section,rows){
     select.value=current;
     draw();
   };
+  const switches=section.querySelectorAll('[data-scale]');
+  for(const button of switches) button.onclick=()=>{
+    for(const option of switches) option.setAttribute('aria-pressed',String(option===button));
+    plot(svg,points,select.value,say);
+  };
+  const dismiss=()=>{
+    section.querySelector('.bench-tip').hidden=true;
+    svg.querySelector('.active')?.classList.remove('active');
+  };
+  document.addEventListener('pointerdown',e=>{
+    if(!svg.contains(e.target)||!e.target.matches('circle,.label,.front'))dismiss();
+  });
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')dismiss()});
   select.addEventListener('change',draw);
   new ResizeObserver(()=>{if(points)plot(svg,points,select.value,say)}).observe(svg);
 }

@@ -18,7 +18,12 @@
   </div>
   <figure>
     <div class="bench-legend"><span data-en="Lower P99 ↓">P99 越低越好 ↓</span><span data-en="Observed frontier">观测前沿</span></div>
-    <svg role="img" aria-describedby="bench-description"></svg>
+    <div class="bench-scale" role="group" aria-labelledby="scale-name">
+      <span id="scale-name" data-en="P99 scale">P99 刻度</span>
+      <div><button type="button" data-scale="auto" aria-pressed="true" data-en="Auto">自动</button><button type="button" data-scale="linear" aria-pressed="false" data-en="Linear">线性</button><button type="button" data-scale="log" aria-pressed="false" data-en="Log">对数</button></div>
+    </div>
+    <svg role="group" aria-describedby="bench-description"></svg>
+    <div class="bench-tip" role="tooltip" hidden></div>
     <figcaption id="bench-description"></figcaption>
   </figure>
   <p class="bench-info" data-en="The composite uses shared measurements regardless of paired test outcomes. Higher throughput is to the right and lower P99 is toward the bottom.">综合图按共同负载的实测值计算，配对检验结果不影响展示。越往右吞吐量越高，越往下 P99 越低。</p>
