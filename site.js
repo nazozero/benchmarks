@@ -145,7 +145,7 @@ async function report(main,path,hash){
    if(section.hasAttribute('data-benchmark')&&!section.renderMetrics){
      const base=new URL('resp/measurements/',root);
      const [chart,rows]=await Promise.all([
-       import(new URL('chart.js?v=7',base).href),
+       import(new URL('chart.js?v=8',base).href),
        data(new URL('summary.json?v=3',base).href,JSON.parse)
      ]);
      if(!section.renderMetrics)chart.mount(section,rows)
@@ -192,6 +192,7 @@ async function go(url,push){
    stopLoading?.();
    stopLoading=null;
    current.removeAttribute('aria-busy');
+   part?.section.restoreWorkload?.(url.searchParams);
    if(part)showReport(main,part,!changed);
    const oldHero=current.querySelector('.hero');
    const oldHeight=oldHero.getBoundingClientRect().height;
