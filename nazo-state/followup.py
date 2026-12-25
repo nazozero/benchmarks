@@ -36,13 +36,13 @@ def render(resp):
     hosts = json.loads((root/'fleet.json').read_bytes())
     before = hosts['nazo']['modes']['everysec']
     after = json.loads((root/'ack-no/result.json').read_bytes())['everysec']
-    html = """<h3>nazo-state · everysec · ack-after-write</h3>
+    html = """<div data-view="ack" hidden><h3>nazo-state · everysec · ack-after-write</h3>
 <p data-en="Separate follow-up, excluded from the composite. The main run used yes. The follow-up used no. Both recovered 4,096 of 4,096 writes after process termination.">主测使用 yes，补测使用 no。补测独立展示，不计入综合前沿。两次进程终止后均恢复了 4,096 条已确认写入。</p>
 <div class="wrap"><table><thead><tr><th data-en="Workload">负载</th><th>yes · ops/s</th><th>no · ops/s</th><th>Δ ops/s</th><th>yes · P99 µs</th><th>no · P99 µs</th></tr></thead><tbody>"""
     for op in [*before['cases'], 'MIX · 300 s']:
         a,b = [x['stability'] if op == 'MIX · 300 s' else x['cases'][op] for x in (before,after)]
         html += (f"<tr><th>{op}</th><td>{a['ops_s']:,.0f}</td><td>{b['ops_s']:,.0f}</td>"
                  f"<td>{b['ops_s']/a['ops_s']-1:+.1%}</td><td>{a['p99_us']:,.0f}</td><td>{b['p99_us']:,.0f}</td></tr>")
-    replace(resp/'results.html','</section>',html+'</tbody></table></div></section>')
+    replace(resp/'results.html','<div class="links">',html+'</tbody></table></div></div><div class="links">')
     links = ' '.join(f'<a download href="measurements/ack-no/{f}">{f}</a>' for f in (*PROOFS,'result.json'))
     replace(resp/'trust.html','</section>',f'<article class="seal"><h3>nazo-state · everysec · ack-after-write no</h3><code>{COMPLETE}</code>{links}</article></section>')

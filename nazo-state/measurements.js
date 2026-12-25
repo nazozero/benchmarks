@@ -24,7 +24,7 @@ function workload(id, say) {
   }[op] || op.toUpperCase());
   const detail = op === 'ttl' ? '120–180 s' : size === '4096B' ? '4 KiB' : size;
   return cpu.slice(3)+' vCPU · '+label+' · '+detail+' · '+
-    (clients === 'c1' ? say('单连接','1 client') : pipe.toUpperCase());
+    (clients === 'c1' ? say('单连接 · P1','1 client · P1') : pipe.toUpperCase());
 }
 
 function summarize(rows, selected) {
@@ -185,75 +185,207 @@ function plot(svg, points, selected, say) {
 }
 
 
-export function mount(section,rows){
-  const select=section.querySelector('select:not([data-mode])'), svg=section.querySelector('svg');
-  const mode=section.querySelector('[data-mode]');
-  const memory=rows;
-  const persistent=JSON.parse(section.querySelector('[data-persistent]')?.dataset.persistent||'{}');
-  let cases,common,composite;
-  for(const row of rows) if(!Object.hasOwn(names,row.db)) names[row.db]=row.db;
-  let points, say;
-  function draw(){
-    const selected=select.value;
-    const unavailable=rows.filter(r=>r.case===selected && r.status==='unsupported');
-    points=summarize(selected?rows.filter(r=>r.case===selected && r.status!=='unsupported'):composite,selected);
-    svg.closest('figure').hidden=!points.length;
-    const head=section.querySelector('thead');
-    const body=section.querySelector('tbody');
-    head.replaceChildren();body.replaceChildren();
-    const header=head.insertRow();
-    const unit=selected?'µs':'×';
-    for(const label of [say('数据库','Database'),say('吞吐量','Throughput')+(selected?' (ops/s)':' (%)'),
-      'P50 ('+unit+')','P99 ('+unit+')',say('波动','Dispersion'),say('服务端 CPU','Server CPU'),say('等效核数','Core equivalents'),'PSS (MiB)']){
-      const th=document.createElement('th');th.scope='col';th.textContent=label;header.append(th);
-    }
-    const op=selected.includes('-dataset-') && selected.split('-')[3];
-    if(op){
-      for(const label of [say('吞吐量 · 大/小','Throughput · large/small'),say('P99 · 大/小','P99 · large/small')]){
-        const th=document.createElement('th');th.scope='col';th.textContent=label;header.append(th);
-      }
-    }
-    for(const p of points){
-      const tr=body.insertRow();
-      const th=document.createElement('th');th.scope='row';th.textContent=names[p.db];
-      const version=document.createElement('small');version.textContent=p.version+(p.threads?' · '+p.threads+say(' 线程',' threads'):'');th.append(version);tr.append(th);
-      tr.classList.toggle('front',p.front);
-      for(const value of [format(p.x),format(p.p50),format(p.y),format(p.spread)+'%',format(p.cpu)+'%',format(p.cores),format(p.pss)])
-        tr.insertCell().textContent=value;
-      if(op){
-        const pair=tier=>rows.find(r=>r.db===p.db && r.case.includes('-dataset-'+tier+'-'+op+'-'));
-        const small=pair('small'),large=pair('large');
-        for(const key of ['ops_s','p99_us'])
-          tr.insertCell().textContent=format(large[key]/small[key])+'×';
-      }
-    }
-    for(const row of unavailable){
-      const tr=body.insertRow();
-      tr.insertCell().textContent=names[row.db];
-      const message=tr.insertCell();message.colSpan=7;
-      message.textContent=say('不支持','Unsupported')+' · '+row.missing;
-    }
-    plot(svg,points,selected,say);
+export function mount(section,memory){
+  const find=s=>section.querySelector(s);
+  const svg=find('svg'), dialog=find('dialog'), search=find('input[type=search]');
+  const views=[...section.querySelectorAll('[data-view]')];
+  const modes={memory,...JSON.parse(find('[data-persistent]')?.dataset.persistent||'{}')};
+  const versions=new Map(memory.map(r=>[r.db,r.version]));
+  for(const db of versions.keys()) if(!Object.hasOwn(names,db))names[db]=db;
+  let mode='memory',view='compare',metric='speed',selected='',filter='',sort=1,dir=-1;
+  let rows,cases,common,points,say;
+  const selections=new Map();
+  function button(label,action,active){
+    const b=document.createElement('button');
+    b.textContent=label;b.type='button';b.onclick=action;
+    if(active!==undefined)b.setAttribute('aria-pressed',String(active));
+    return b;
   }
+  function tabs(target,labels,current,change){
+    find(target).replaceChildren(...Object.entries(labels).map(([key,label])=>
+      button(label,()=>{change(key);find(target+' [aria-pressed=true]')?.focus({preventScroll:true})},key===current)));
+  }
+  function title(id){
+    if(!id)return say('综合前沿 · '+common.length+' 项共同负载','Composite · '+common.length+' shared workloads');
+    if(mode==='memory')return workload(id,say);
+    return ({MIX:'MIX · 50% GET / 50% SET · 256 B · P1',READ95:'READ95 · 95% GET · 256 B · P1',
+      'LARGE-MIX':'LARGE-MIX · 95% GET · 1 KiB · P1',SET:'SET · 64 B · P16'})[id]||id+' · P1';
+  }
+  const group=id=>id.includes('-dataset-')?'data':id.includes('-extended-')?'extra':'base';
+  function choices(){
+    const labels={base:say('基础负载','Base'),extra:say('扩展指令','Extended'),data:say('数据集','Datasets')};
+    find('[data-filters]').hidden=mode!=='memory';
+    tabs('[data-filters]',{'':say('全部','All'),...labels},filter,k=>{filter=k;choices()});
+    const list=find('[data-choices]');
+    const pick=id=>button(title(id),()=>{selected=id;selections.set(mode,id);dialog.close();draw()},selected===id);
+    list.replaceChildren(pick(''));
+    const terms=search.value.trim().toLowerCase().split(/\s+/);
+    const matches=cases.filter(id=>{
+      const text=[id,title(id),title(id).replace(/\s+/g,''),id.replace(/^cpu(\d+)/,'$1核')].join(' ').toLowerCase();
+      return (!filter||group(id)===filter)&&terms.every(t=>
+        /^p\d+$/.test(t)?text.split(/[^a-z0-9]+/).includes(t):text.includes(t));
+    });
+    for(const key of Object.keys(labels)){
+      const groupCases=matches.filter(id=>group(id)===key);
+      if(!groupCases.length)continue;
+      const h=document.createElement('strong');
+      h.textContent=(mode==='memory'?labels[key]:mode)+' · '+groupCases.length;
+      list.append(h,...groupCases.map(pick));
+    }
+    if(!matches.length)list.append(say('未找到负载','No matching workloads'));
+    list.scrollTop=0;
+  }
+  find('.bench-picker').onclick=()=>{
+    search.value='';filter='';choices();dialog.showModal();
+    find('[data-choices] [aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+  };
+  find('[data-close]').onclick=()=>dialog.close();
+  search.oninput=choices;
+  search.onkeydown=e=>{
+    if(e.key==='Escape'){e.preventDefault();dialog.close()}
+    if(e.key==='Enter'){e.preventDefault();find('[data-choices] button:nth-of-type(2)')?.click()}
+  };
+  function table(){
+    const head=find('thead'),body=find('tbody'),unit=selected?' µs':' ×';
+    const columns=[[say('数据库','Database'),p=>names[p.db]],
+      [say('吞吐量','Throughput')+(selected?' ops/s':' %'),p=>p.x]];
+    if(metric==='speed'){
+      columns.push(['P50'+unit,p=>p.p50],['P99'+unit,p=>p.y]);
+      if(selected&&points.some(p=>p.p999_us!=null))columns.push(['P99.9 µs',p=>p.p999_us]);
+      columns.push([say('波动 %','IQR %'),p=>p.spread]);
+      if(selected.includes('-dataset-')){
+        for(const [key,label] of [['ops_s',say('吞吐 大/小','Ops large/small')],['p99_us','P99 '+say('大/小','large/small')]]){
+          columns.push([label,p=>{
+            const pair=t=>rows.find(r=>r.db===p.db&&r.case.includes('-dataset-'+t+'-'+selected.split('-')[3]+'-'));
+            return pair('large')?.[key]/pair('small')?.[key];
+          }]);
+        }
+      }
+    }else if(metric==='cpu'){
+      columns.push([say('服务端 CPU %','Server CPU %'),p=>p.cpu],[say('等效核数','Cores'),p=>p.cores],['PSS MiB',p=>p.pss]);
+      if(selected&&points.some(p=>p.client_avg!=null))columns.push([say('客户端均值 %','Client avg %'),p=>p.client_avg],[say('客户端峰值 %','Client peak %'),p=>p.busy]);
+    }else{
+      columns.push([say('波动 %','IQR %'),p=>p.spread],['A/A ops %',p=>p.aa_ops_s_pct],['A/A P99 %',p=>p.aa_p99_us_pct]);
+    }
+    if(sort>=columns.length){sort=1;dir=-1}
+    const value=columns[sort][1];
+    const sorted=[...points].sort((a,b)=>dir*(sort===0?value(a).localeCompare(value(b)):value(a)-value(b)));
+    head.replaceChildren();body.replaceChildren();
+    const tr=head.insertRow();
+    columns.forEach(([label],i)=>{
+      const th=document.createElement('th');th.scope='col';
+      if(i===sort)th.setAttribute('aria-sort',dir===1?'ascending':'descending');
+      th.append(button(label+(i===sort?(dir===1?' ↑':' ↓'):' ↕'),()=>{
+        dir=i===sort?-dir:i===1?-1:1;sort=i;table();find('thead [aria-sort] button').focus({preventScroll:true});
+      }));
+      tr.append(th);
+    });
+    const peak=Math.max(...points.map(p=>p.x));
+    for(const p of sorted){
+      const tr=body.insertRow(),th=document.createElement('th');th.scope='row';th.textContent=names[p.db];
+      const version=document.createElement('small');version.textContent=p.version+(p.threads?' · '+p.threads+say(' 线程',' threads'):'');
+      th.append(version);tr.append(th);tr.classList.toggle('front',p.front);
+      columns.slice(1).forEach(([,get],i)=>{
+        const td=tr.insertCell(),v=get(p);
+        td.textContent=Number.isFinite(v)?format(v):'—';
+        if(!i)td.style.setProperty('--bar',100*p.x/peak+'%');
+      });
+    }
+    for(const r of rows.filter(r=>r.case===selected&&r.status==='unsupported')){
+      const tr=body.insertRow(),th=document.createElement('th');th.textContent=names[r.db];tr.append(th);
+      const message=tr.insertCell();message.colSpan=columns.length-1;message.textContent=say('不支持','Unsupported')+' · '+r.missing;
+    }
+  }
+  function draw(){
+    const subset=rows.filter(r=>selected?r.case===selected&&r.status!=='unsupported':common.includes(r.case));
+    points=summarize(subset,selected);
+    for(const p of points){
+      const items=subset.filter(r=>r.db===p.db);
+      if(selected)Object.assign(p,items[0]);
+      else for(const k of ['aa_ops_s_pct','aa_p99_us_pct']){
+        const values=items.map(r=>r[k]).filter(Number.isFinite).sort((a,b)=>a-b);
+        const i=values.length>>1;
+        p[k]=values.length%2?values[i]:(values[i-1]+values[i])/2;
+      }
+    }
+    svg.closest('figure').hidden=!points.length;
+    find('.bench-picker').textContent=title(selected)+'  ▾';
+    find('[data-selection]').textContent=title(selected)+' · '+points.length+say(' 个服务',' services')+
+      (metric==='quality'?say(' · A/A 为重复对照偏差，综合值取各场景中位数。',' · A/A shows repeat deviations, median across workloads.'):'');
+    tabs('[data-metrics]',{speed:say('性能','Performance'),cpu:say('资源','Resources'),quality:say('重复性','Repeatability')},metric,k=>{metric=k;sort=1;dir=-1;draw()});
+    table();plot(svg,points,selected,say);
+  }
+  function prepareTable(table){
+    const head=table.tHead.rows[0],body=table.tBodies[0];
+    const labels={Server:'服务',Mode:'模式',Evidence:'验证方式','First 60s':'首分钟 ops/s','Last 60s':'末分钟 ops/s',
+      'Peak MiB':'峰值 MiB',ACK:'确认写入',Missing:'缺失',Corrupt:'损坏','Restart ms':'重启 ms',
+      Stage:'阶段','Host ID':'实例 ID','Windows + probes':'窗口与探测','Chain SHA-256 (prefix)':'检查点摘要前缀',
+      cpu_events_s:'CPU 事件/s',memory_mib_s:'内存 MiB/s',read_iops:'读 IOPS',write_iops:'写 IOPS'};
+    if(head.cells[1]?.textContent==='Mode'){
+      const group=document.createElement('div');group.className='bench-tabs';
+      table.parentElement.before(group);
+      const list=[...body.rows];
+      const options=[...new Set(list.map(row=>row.cells[1].textContent))];
+      function filterRows(choice){
+        for(const row of list)row.hidden=choice!==''&&row.cells[1].textContent!==choice;
+        for(const b of group.children)b.setAttribute('aria-pressed',String(b.value===choice));
+      }
+      for(const id of ['',...options]){
+        const b=button(id||'全部',()=>filterRows(id));b.value=id;
+        if(!id)b.dataset.en='All';
+        group.append(b);
+      }
+      filterRows('');
+    }
+    for(const row of body.rows){
+      const first=row.cells[0];
+      if(Object.hasOwn(names,first.textContent))first.textContent=names[first.textContent];
+    }
+    for(const [i,th] of [...head.cells].entries()){
+      const label=th.textContent;
+      const b=button(labels[label]||label,()=>{
+        const asc=th.getAttribute('aria-sort')!=='ascending';
+        for(const cell of head.cells)cell.removeAttribute('aria-sort');
+        th.setAttribute('aria-sort',asc?'ascending':'descending');
+        const get=row=>row.cells[i].textContent.replaceAll(',','').replace('%','');
+        body.append(...[...body.rows].sort((a,b)=>{
+          const x=get(a),y=get(b);
+          return (asc?1:-1)*(Number.isFinite(+x)&&Number.isFinite(+y)?x-y:x.localeCompare(y));
+        }));
+      });
+      if(labels[label]||th.dataset.en)b.dataset.en=th.dataset.en||label;
+      delete th.dataset.en;
+      th.replaceChildren(b);
+    }
+  }
+  for(const table of section.querySelectorAll('[data-view]:not([data-view=compare]) table'))prepareTable(table);
   section.renderMetrics=translate=>{
     say=translate;
-    const versions=new Map(memory.map(r=>[r.db,r.version]));
-    rows=mode && mode.value!=='memory'?persistent[mode.value].map(r=>({...r,version:versions.get(r.db)})):memory;
+    const labels={compare:say('性能对比','Compare'),stable:say('稳定性','Stability'),recovery:say('崩溃恢复','Recovery'),machine:say('机器与检查点','Host & checkpoints'),ack:say('确认策略补测','ACK follow-up')};
+    find('[data-views]').hidden=views.length===1;
+    tabs('[data-views]',Object.fromEntries(views.map(v=>[v.dataset.view,labels[v.dataset.view]])),view,k=>{view=k;section.renderMetrics(say)});
+    for(const v of views)v.hidden=v.dataset.view!==view;
+    if(view!=='compare')return;
+    if(find('[data-modes]'))tabs('[data-modes]',Object.fromEntries(Object.keys(modes).filter(k=>modes[k].length).map(k=>[k,k==='memory'?say('内存','Memory'):k])),mode,k=>{
+      mode=k;selected=selections.get(mode)||'';section.renderMetrics(say);
+    });
+    for(const n of section.querySelectorAll('[data-notice]'))n.hidden=n.dataset.notice!==mode;
+    rows=modes[mode].map(r=>({...r,version:versions.get(r.db)}));
     cases=[...new Set(rows.map(r=>r.case))];
     const services=new Set(rows.map(r=>r.db));
-    common=cases.filter(c=>rows.filter(r=>r.case===c && r.status!=='unsupported').length===services.size);
-    composite=rows.filter(r=>common.includes(r.case));
-    const current=cases.includes(select.value)?select.value:'';
-    select.replaceChildren(new Option(say('综合前沿 · 共同支持 '+common.length+' 项','Composite · '+common.length+' shared scenarios'),''),
-      ...cases.map(id=>new Option(rows===memory?workload(id,say):id,id)));
-    select.value=current;
+    common=cases.filter(c=>rows.filter(r=>r.case===c&&r.status!=='unsupported').length===services.size);
+    const facts=section.querySelectorAll('.bench-facts strong');
+    facts[0].textContent=services.size;facts[1].textContent=cases.length;
+    if(find('[data-modes]'))facts[3].textContent=format(rows.filter(r=>r.status!=='unsupported').length*Number(facts[2].textContent));
+    find('.bench-export').href='measurements/'+(mode==='memory'?'eight48':'persistence')+'.csv';
+    search.placeholder=say('搜索指令、核数、深度，如 GET 16核 P16','Search command, vCPU or depth, e.g. GET 16 vCPU P16');
+    search.setAttribute('aria-label',search.placeholder);
     draw();
   };
-  if(mode)mode.onchange=()=>section.renderMetrics(say);
   const switches=section.querySelectorAll('[data-scale]');
   for(const button of switches) button.onclick=()=>{
     for(const option of switches) option.setAttribute('aria-pressed',String(option===button));
-    plot(svg,points,select.value,say);
+    plot(svg,points,selected,say);
   };
   const dismiss=()=>{
     section.querySelector('.bench-tip').hidden=true;
@@ -263,6 +395,6 @@ export function mount(section,rows){
     if(!svg.contains(e.target)||!e.target.matches('circle,.label,.front'))dismiss();
   });
   document.addEventListener('keydown',e=>{if(e.key==='Escape')dismiss()});
-  select.addEventListener('change',draw);
-  new ResizeObserver(()=>{if(points)plot(svg,points,select.value,say)}).observe(svg);
+
+  new ResizeObserver(()=>{if(points)plot(svg,points,selected,say)}).observe(svg);
 }

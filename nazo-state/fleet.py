@@ -516,28 +516,28 @@ def render(resp):
         replace(resp/'methods.html','</section>',metadata+'</section>')
     options={mode:[dict(values,db=n,case=op) for n,h in hosts.items()
                    for op,values in h['modes'][mode].get('cases',{}).items()] for mode in MODES[1:]}
-    controls='<label><span data-en="Mode">模式</span> <select data-mode>'
-    for mode in MODES:
-        if mode=='memory' or options[mode]:
-            controls+=f'<option value="{mode}">{mode.title()}</option>'
-    controls+='</select></label><p data-en="Counts and the main CSV cover memory runs. Each persistence chart uses only measured services for that mode. See coverage and recovery below.">顶部计数及主 CSV 对应内存模式。持久化图仅含该模式下完成测量的服务，支持范围及恢复结果见下方。</p>'
-    for name,host in hosts.items():
-        for mode,detail in host['modes'].items():
+    controls='<div class="bench-tabs" data-modes></div>'
+    controls+='<span hidden data-persistent="'+escape(json.dumps(options,allow_nan=False,separators=(',',':')))+'"></span>'
+    for mode in MODES[1:]:
+        if not options[mode]:
+            continue
+        controls+=f'<div data-notice="{mode}" hidden><span>{mode} · {PERSIST_SECONDS[mode]} s</span>'
+        for name,host in hosts.items():
+            detail=host['modes'][mode]
+            if detail['status']!='ok':
+                reason=('恢复探测失败','Recovery probe failed') if detail['status']=='recovery_failed' else ('未支持','Unsupported')
+                controls+=f' · {escape(name)} <span data-en="{reason[1]}">{reason[0]}</span>'
             rec=detail.get('recovery',{})
             if rec.get('missing') or rec.get('corrupt'):
-                controls+=(f'<p class="bench-info">{escape(name)} · {escape(mode)} · '
+                controls+=(f'<p class="bench-info">{escape(name)} · '
                            f'<span data-en="After SIGKILL: {rec["missing"]:,} missing, {rec["corrupt"]:,} corrupt out of {rec["ack"]:,} acknowledged writes.">'
                            f'强制终止进程后，{rec["ack"]:,} 条已确认写入中缺失 {rec["missing"]:,} 条，损坏 {rec["corrupt"]:,} 条。</span></p>')
-    controls+='<span hidden data-persistent="'+escape(json.dumps(options,allow_nan=False,separators=(',',':')))+'"></span>'
+        controls+='</div>'
     replace(resp/'results.html','<div class="bench-facts">',controls+'<div class="bench-facts">')
     def table(labels,rows):
         return '<div class="wrap"><table><thead><tr>'+''.join('<th>'+escape(s)+'</th>' for s in labels)+'</tr></thead><tbody>'+''.join(
             '<tr>'+''.join('<td>'+escape(f'{v:,.2f}' if isinstance(v,float) else str(v))+'</td>' for v in row)+'</tr>' for row in rows)+'</tbody></table></div>'
-    html='<h3 data-en="Persistent workloads">持久化负载</h3><a download href="measurements/persistence.csv">CSV ↓</a>'
-    with (root/'persistence.csv').open(encoding='utf8') as f:
-        rows=list(csv.reader(f))
-    for mode in MODES[1:]:
-        html+=f'<details><summary>{mode} · {PERSIST_SECONDS[mode]} s</summary>'+table(rows[0],[r for r in rows[1:] if r[1]==mode])+'</details>'
+    html='<div data-view="stable" hidden>'
     html+='<h3 data-en="Continuous MIX · 5 minutes">持续混合读写 · 5 分钟</h3>'
     stable=[]
     recovery=[]
@@ -550,13 +550,15 @@ def render(resp):
                 r=d['recovery']
                 recovery.append([name,mode,r['confirmation'],r['ack'],r['missing'],r['corrupt'],r['restart_ns']/1e6])
     html+=table(['Server','Mode','ops/s','First 60s','Last 60s','P99 µs','Peak MiB'],stable)
+    html+='</div><div data-view="recovery" hidden>'
     html+='<h3 data-en="Process crash recovery · SIGKILL, no power cut">进程崩溃恢复 · SIGKILL，未模拟断电</h3>'
     html+=table(['Server','Mode','Evidence','ACK','Missing','Corrupt','Restart ms'],recovery)
+    html+='</div><div data-view="machine" hidden>'
     html+='<h3 data-en="Host baselines">机器基线</h3>'+table(['Server',*BASE],[[n,*[h['baseline'][k] for k in BASE]] for n,h in hosts.items()])
     stages=[[n,s['placement']['epoch'],s['placement']['host']['slot'][:8],s['count'],s['head'][:12]]
             for n,h in hosts.items() for s in h['stages']]
     if stages:
         html+='<h3 data-en="Execution stages and checkpoints">执行阶段与检查点</h3>'+table(
             ['Server','Stage','Host ID','Windows + probes','Chain SHA-256 (prefix)'],stages)
-    html+='<a download href="measurements/fleet.json">JSON ↓</a>'
-    replace(resp/'results.html','</section>',html+'</section>')
+    html+='<a download href="measurements/fleet.json">JSON ↓</a></div>'
+    replace(resp/'results.html','<div class="links">',html+'<div class="links"><a download href="measurements/persistence.csv" data-en="Persistence CSV ↓">持久化 CSV ↓</a>')
