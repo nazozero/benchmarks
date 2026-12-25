@@ -192,8 +192,8 @@ export function mount(section,memory){
   const modes={memory,...JSON.parse(find('[data-persistent]')?.dataset.persistent||'{}')};
   const versions=new Map(memory.map(r=>[r.db,r.version]));
   for(const db of versions.keys()) if(!Object.hasOwn(names,db))names[db]=db;
-  let mode='memory',view='compare',metric='speed',selected='',filter='',sort=1,dir=-1;
-  let rows,cases,common,points,say;
+  let mode='memory',view='compare',metric='speed',selected='',sort=1,dir=-1;
+  let rows,cases,common,points,say=zh=>zh;
   const selections=new Map();
   function button(label,action,active){
     const b=document.createElement('button');
@@ -211,39 +211,143 @@ export function mount(section,memory){
     return ({MIX:'MIX · 50% GET / 50% SET · 256 B · P1',READ95:'READ95 · 95% GET · 256 B · P1',
       'LARGE-MIX':'LARGE-MIX · 95% GET · 1 KiB · P1',SET:'SET · 64 B · P16'})[id]||id+' · P1';
   }
-  const group=id=>id.includes('-dataset-')?'data':id.includes('-extended-')?'extra':'base';
-  function choices(){
-    const labels={base:say('基础负载','Base'),extra:say('扩展指令','Extended'),data:say('数据集','Datasets')};
-    find('[data-filters]').hidden=mode!=='memory';
-    tabs('[data-filters]',{'':say('全部','All'),...labels},filter,k=>{filter=k;choices()});
-    const list=find('[data-choices]');
-    const pick=id=>button(title(id),()=>{selected=id;selections.set(mode,id);dialog.close();draw()},selected===id);
-    list.replaceChildren(pick(''));
-    const terms=search.value.trim().toLowerCase().split(/\s+/);
-    const matches=cases.filter(id=>{
-      const text=[id,title(id),title(id).replace(/\s+/g,''),id.replace(/^cpu(\d+)/,'$1核')].join(' ').toLowerCase();
-      return (!filter||group(id)===filter)&&terms.every(t=>
-        /^p\d+$/.test(t)?text.split(/[^a-z0-9]+/).includes(t):text.includes(t));
-    });
-    for(const key of Object.keys(labels)){
-      const groupCases=matches.filter(id=>group(id)===key);
-      if(!groupCases.length)continue;
-      const h=document.createElement('strong');
-      h.textContent=(mode==='memory'?labels[key]:mode)+' · '+groupCases.length;
-      list.append(h,...groupCases.map(pick));
-    }
-    if(!matches.length)list.append(say('未找到负载','No matching workloads'));
-    list.scrollTop=0;
+  const mobile=matchMedia('(max-width: 900px)');
+  const rail=find('.bench-rail'),browser=find('[data-browser]'),list=find('[data-choices]');
+  function placeBrowser(){
+    if(dialog.open)dialog.close();
+    (mobile.matches?dialog:rail).append(browser);
   }
-  find('.bench-picker').onclick=()=>{
-    search.value='';filter='';choices();dialog.showModal();
-    find('[data-choices] [aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+  mobile.addEventListener('change',placeBrowser);
+  placeBrowser();
+  const prefs=new Map();
+  function details(id){
+    if(mode!=='memory')return {group:mode,label:id};
+    const [cpu,family,op,size,keys]=id.split('-');
+    const cores=Number(cpu.slice(3));
+    const extra=family==='extended';
+    const command=extra?id.split('-extended-')[1].replace(/-c\d+-p\d+$/,''):op;
+    const category=family==='dataset'?'data':/^(leaderboard|queue)$/.test(command)?'business':
+      /^(H|Z|S(?!ET)|L)/.test(command)?command[0]:'base';
+    const label=family==='dataset'?size:command==='leaderboard'?say('排行榜','Leaderboard'):
+      command==='queue'?say('消息队列','Queue'):command.toUpperCase().replaceAll('-',' ');
+    const variant=family==='dataset'?workload(id,say).split(' · ')[3]:
+      !extra&&family==='kv'?size.replace('4096B','4 KiB'):null;
+    return {group:category,label,cores,variant,clients:Number(id.match(/-c(\d+)-p/)[1]),pipe:Number(id.split('-p').at(-1))};
+  }
+  const key=id=>{const d=details(id);return d.group+':'+d.label};
+  function remember(){
+    const url=new URL(location.href);
+    for(const [k,v] of [['mode',mode==='memory'?'':mode],['workload',selected]]){
+      if(v)url.searchParams.set(k,v);else url.searchParams.delete(k);
+    }
+    history.replaceState(history.state,'',url);
+  }
+  section.restoreWorkload=params=>{
+    const k=params.get('mode')||'memory';
+    if(!Object.hasOwn(modes,k)||!modes[k].length)return;
+    mode=k;
+    const id=params.get('workload');
+    selected=modes[k].some(r=>r.case===id)?id:'';
+    saveChoice(selected);
+    if(selected)view='compare';
+    search.value='';
   };
+  function saveChoice(id){
+    selected=id;selections.set(mode,id);
+    if(id){
+      const d=details(id);
+      prefs.set(key(id),id);
+      if(d.cores&&['GET','MIX'].includes(d.label)&&d.group==='base')prefs.set('cores',d.cores);
+      if(d.group==='data')prefs.set('data',d.variant);
+    }
+  }
+  function choose(id){
+    saveChoice(id);
+    if(dialog.open){dialog.close();search.value=''}
+    remember();draw();
+  }
+  function prefer(ids){
+    const first=details(ids[0]);
+    const same=ids.filter(id=>first.group==='data'?details(id).variant===prefs.get('data'):details(id).cores===prefs.get('cores'));
+    const options=same.length?same:ids;
+    const saved=prefs.get(key(ids[0]));
+    return options.includes(saved)?saved:options.at(0);
+  }
+  function variants(){
+    const box=find('[data-variants]');
+    box.replaceChildren();
+    if(!selected||mode!=='memory')return;
+    const all=cases.filter(id=>key(id)===key(selected)),d=details(selected);
+    for(const [field,label] of [['cores','vCPU'],['variant',say('数据大小','Size')],['clients',say('连接','Clients')]]){
+      let pool=all;
+      if(field==='clients')pool=pool.filter(id=>details(id).variant===d.variant&&details(id).cores===d.cores);
+      const values=[...new Set(pool.map(id=>details(id)[field]))];
+      if(values.length<2)continue;
+      const line=document.createElement('div');line.className='bench-tabs';
+      const caption=document.createElement('span');caption.textContent=label;line.append(caption);
+      for(const v of values){
+        const options=pool.filter(id=>details(id)[field]===v);
+        const next=options.find(id=>['cores','variant','clients'].every(f=>f===field||details(id)[f]===d[f]))||
+          options.find(id=>details(id).cores===d.cores&&details(id).clients===d.clients)||options[0];
+        const b=button(field==='clients'?v+' · P'+details(next).pipe:v,()=>choose(next),v===d[field]);
+        b.title=title(next);line.append(b);
+      }
+      box.append(line);
+    }
+  }
+  function choices(){
+    const groups={base:say('基础操作','Core commands'),H:'Hash',L:'List',S:'Set',Z:'Sorted set',
+      business:say('业务场景','Business'),data:say('数据集对照','Dataset pairs'),[mode]:mode};
+    const terms=search.value.trim().toLowerCase().split(/\s+/);
+    const buckets=new Map();
+    for(const id of cases){
+      const d=details(id);
+      const text=[id,title(id),title(id).replace(/\s+/g,''),groups[d.group],d.label,d.cores+'核'].join(' ').toLowerCase();
+      if(!terms.every(t=>/^p\d+$/.test(t)?text.split(/[^a-z0-9]+/).includes(t):text.includes(t)))continue;
+      if(!buckets.has(key(id)))buckets.set(key(id),[]);
+      buckets.get(key(id)).push(id);
+    }
+    const y=list.scrollTop;
+    list.replaceChildren(button(say('综合前沿','Composite'),()=>choose(''),!selected));
+    for(const [group,name] of Object.entries(groups)){
+      const items=[...buckets.values()].filter(ids=>details(ids[0]).group===group);
+      if(!items.length)continue;
+      const h=document.createElement('strong');h.textContent=name;list.append(h);
+      for(const ids of items){
+        const id=ids.includes(selected)?selected:prefer(ids),d=details(id);
+        const b=button(d.label,()=>choose(id),ids.includes(selected));
+        b.title=title(id);
+        if(ids.length>1){
+          const count=document.createElement('small');count.textContent=ids.length;b.append(count);
+        }
+        list.append(b);
+      }
+    }
+    if(!buckets.size)list.append(say('未找到负载','No matching workloads'));
+    list.scrollTop=y;
+  }
+  function reveal(){
+    const active=list.querySelector('[aria-pressed=true]');
+    if(!active)return;
+    const a=active.getBoundingClientRect(),b=list.getBoundingClientRect();
+    if(a.top<b.top||a.bottom>b.bottom)list.scrollTop+=a.top-b.top-40;
+  }
+  function openNav(){
+    dialog.showModal();search.focus();reveal();
+  }
+  find('.bench-picker').onclick=openNav;
   find('[data-close]').onclick=()=>dialog.close();
-  search.oninput=choices;
-  search.onkeydown=e=>{
-    if(e.key==='Escape'){e.preventDefault();dialog.close()}
-    if(e.key==='Enter'){e.preventDefault();find('[data-choices] button:nth-of-type(2)')?.click()}
+  search.oninput=()=>{list.scrollTop=0;choices()};
+  browser.onkeydown=e=>{
+    if(e.key==='Escape'&&dialog.open){e.preventDefault();dialog.close();return}
+    if(e.target===search&&e.key==='Enter'){e.preventDefault();list.querySelector('button:nth-of-type(2)')?.click();return}
+    if(!['ArrowUp','ArrowDown'].includes(e.key))return;
+    e.preventDefault();
+    const buttons=[...list.querySelectorAll('button')];
+    const i=buttons.indexOf(e.target);
+    const next=buttons[Math.max(0,Math.min(buttons.length-1,i+(e.key==='ArrowUp'?-1:1)))];
+    if(mobile.matches||i<0)next.focus();
+    else next.click();
   };
   function table(){
     const head=find('thead'),body=find('tbody'),unit=selected?' µs':' ×';
@@ -309,7 +413,16 @@ export function mount(section,memory){
       }
     }
     svg.closest('figure').hidden=!points.length;
-    find('.bench-picker').textContent=title(selected)+'  ▾';
+    const focused=list.contains(document.activeElement);
+    find('[data-current]').textContent=title(selected);
+    choices();variants();reveal();
+    if(focused)list.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+    const shortcuts=find('[data-shortcuts]');
+    shortcuts.replaceChildren(button(say('综合','All'),()=>choose(''),!selected));
+    for(const id of cases.filter(id=>mode==='memory'?/^cpu\d+-kv-(get|mix|set|read95)-/.test(id):['GET','SET','MIX','READ95'].includes(id))){
+      if(cases.find(c=>key(c)===key(id))!==id)continue;
+      shortcuts.append(button(details(id).label,()=>choose(prefer(cases.filter(c=>key(c)===key(id)))),!!selected&&key(selected)===key(id)));
+    }
     find('[data-selection]').textContent=title(selected)+' · '+points.length+say(' 个服务',' services')+
       (metric==='quality'?say(' · A/A 为重复对照偏差，综合值取各场景中位数。',' · A/A shows repeat deviations, median across workloads.'):'');
     tabs('[data-metrics]',{speed:say('性能','Performance'),cpu:say('资源','Resources'),quality:say('重复性','Repeatability')},metric,k=>{metric=k;sort=1;dir=-1;draw()});
@@ -367,7 +480,7 @@ export function mount(section,memory){
     for(const v of views)v.hidden=v.dataset.view!==view;
     if(view!=='compare')return;
     if(find('[data-modes]'))tabs('[data-modes]',Object.fromEntries(Object.keys(modes).filter(k=>modes[k].length).map(k=>[k,k==='memory'?say('内存','Memory'):k])),mode,k=>{
-      mode=k;selected=selections.get(mode)||'';section.renderMetrics(say);
+      mode=k;selected=selections.get(mode)||'';search.value='';remember();section.renderMetrics(say);
     });
     for(const n of section.querySelectorAll('[data-notice]'))n.hidden=n.dataset.notice!==mode;
     rows=modes[mode].map(r=>({...r,version:versions.get(r.db)}));
@@ -378,7 +491,7 @@ export function mount(section,memory){
     facts[0].textContent=services.size;facts[1].textContent=cases.length;
     if(find('[data-modes]'))facts[3].textContent=format(rows.filter(r=>r.status!=='unsupported').length*Number(facts[2].textContent));
     find('.bench-export').href='measurements/'+(mode==='memory'?'eight48':'persistence')+'.csv';
-    search.placeholder=say('搜索指令、核数、深度，如 GET 16核 P16','Search command, vCPU or depth, e.g. GET 16 vCPU P16');
+    search.placeholder=say('搜索 GET、16核、P16…','Search GET, 16 vCPU, P16…');
     search.setAttribute('aria-label',search.placeholder);
     draw();
   };

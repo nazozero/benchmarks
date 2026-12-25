@@ -14,16 +14,22 @@
     <div><strong>12</strong><span data-en="Rounds">重复轮次</span></div>
     <div><strong>2,736</strong><span data-en="Windows incl. controls">窗口（含对照）</span></div>
   </div>
-  <div class="bench-head">
-    <h3 data-en="Pareto frontier">帕累托前沿</h3>
-    <button class="bench-picker" aria-haspopup="dialog"></button>
-    <dialog aria-labelledby="choose-title">
-      <div class="bench-head"><h3 id="choose-title" data-en="Choose workload">选择负载</h3><button data-close aria-label="Close">×</button></div>
-      <input type="search" autocomplete="off" autofocus>
-      <div class="bench-tabs" data-filters></div>
-      <div data-choices></div>
-    </dialog>
-  </div>
+  <div class="bench-layout">
+    <aside class="bench-rail" aria-labelledby="choose-title">
+      <div data-browser>
+        <div class="bench-head"><h3 id="choose-title" data-en="Workloads">负载导航</h3><button data-close aria-label="Close">×</button></div>
+        <input type="search" autocomplete="off">
+        <div data-choices></div>
+      </div>
+    </aside>
+    <dialog aria-labelledby="choose-title"></dialog>
+    <div class="bench-main">
+      <div class="bench-head">
+        <h3 data-current aria-live="polite"></h3>
+        <button class="bench-picker" aria-haspopup="dialog" data-en="Workloads ▾">选择负载 ▾</button>
+      </div>
+      <div data-shortcuts class="bench-tabs"></div>
+      <div data-variants></div>
   <figure>
     <div class="bench-legend"><span data-en="Lower P99 ↓">P99 越低越好 ↓</span><span data-en="Observed frontier">观测前沿</span></div>
     <div class="bench-scale" role="group" aria-labelledby="scale-name">
@@ -41,6 +47,8 @@
   <p class="bench-info" data-en="Estimated core equivalents = server process CPU time / request duration. Server CPU divides this by allocated vCPUs. The composite takes separate geometric means across shared workloads.">等效核数按服务端进程 CPU 时间除以请求测量时长估算。服务端 CPU 为等效核数占分配 vCPU 的比例。综合图对两项分别取共同负载的几何平均。</p>
   <p class="bench-info" data-en="Each case uses 12-round medians. Dispersion is the throughput interquartile range divided by its median. Composite values use equal-weight geometric means. * indicates a source build.">各场景取 12 轮中位数。波动为吞吐量四分位距除以中位数。综合值采用等权几何平均。* 表示源码构建。</p>
   <p class="bench-info" data-en="Results reflect the stated test conditions. Dragonfly reported a 72.6 GiB memory limit. Configuration interfaces vary by server.">结果为指定测试条件下的实测值。Dragonfly 报告约 72.6 GiB 内存上限，各服务的配置接口覆盖不同。</p>
+    </div>
+  </div>
   </div>
   <div class="links"><a href="#methods" data-en="Test method →">测试方法 →</a><a href="#trust" data-en="Per-round data and evidence →">逐轮数据与可信证据 →</a></div>
 </section>
