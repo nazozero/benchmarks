@@ -352,3 +352,51 @@ nav a{font-size:12px}
  .bench-legend{justify-content:space-between;gap:4px}
  [data-benchmark] svg{height:350px}
 }
+
+/* Measurement explorer */
+[data-benchmark] [hidden]{display:none!important}
+.bench-tabs{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+[data-benchmark] :is(.bench-tabs button,.bench-picker,[data-choices] button,[data-close],thead button){
+ font:inherit;cursor:pointer;color:inherit;background:none;border:0;padding:0;line-height:1.5
+}
+[data-benchmark] .bench-tabs button{font-size:14px;font-weight:600;border-radius:8px;color:var(--muted);padding:7px 13px}
+[data-benchmark] [data-views]{margin:20px 0;border-bottom:1px solid var(--line);padding-bottom:12px}
+[data-benchmark] [data-views] button[aria-pressed=true]{background:var(--night);color:white}
+[data-benchmark] .bench-tabs button:hover,[data-benchmark] [data-choices] button:hover{background:#e6eeeb}
+[data-benchmark] .bench-tabs button[aria-pressed=true],[data-benchmark] [data-choices] button[aria-pressed=true]{background:#d8f1e4;color:#075742}
+[data-notice]{margin-top:12px;color:var(--muted);font-size:14px}
+[data-notice] p{border-left:3px solid #cb7f32;padding:6px 12px;background:#fff5e4}
+[data-benchmark] .bench-picker{padding:10px 16px;background:white;border:1px solid #92b5aa;color:var(--link);border-radius:10px;font-size:15px;text-align:left;font-weight:600}
+[data-benchmark] .bench-picker:hover{border-color:var(--link)}
+[data-benchmark] dialog{padding:22px;width:min(740px,94vw);color:var(--ink);border:none;border-radius:18px;box-shadow:0 24px 90px #00181b44;max-height:90dvh}
+[data-benchmark] dialog::backdrop{background:#0d242b88;backdrop-filter:blur(4px)}
+[data-benchmark] dialog[open]{display:flex;flex-direction:column;gap:14px}
+[data-benchmark] dialog [data-close]{font-size:25px;width:38px;border-radius:50%;background:var(--paper)}
+[data-benchmark] dialog input{width:100%;padding:11px 14px;border:1px solid var(--line);border-radius:9px;font:inherit}
+[data-choices]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;overflow:auto;overscroll-behavior:contain;align-content:start;height:min(48dvh,480px);padding:4px}
+[data-choices] strong,[data-choices] button:first-child{grid-column:1/-1}
+[data-choices] strong{font-size:13px;color:var(--muted);padding:13px 9px 4px}
+[data-benchmark] [data-choices] button{text-align:left;border-radius:8px;background:var(--paper);padding:11px;font-size:14px}
+[data-benchmark] [data-choices] button[aria-pressed=true]{box-shadow:inset 3px 0 var(--link);font-weight:650}
+[data-benchmark] [data-selection]{margin:10px 0 0}
+[data-benchmark] [data-view] .wrap{max-height:70dvh;margin-top:12px}
+[data-benchmark] thead button{font-weight:650}
+[data-benchmark] thead [aria-sort]{color:var(--link)}
+[data-benchmark] td[style*="--bar"]{background-image:linear-gradient(to right,#ccecdf var(--bar),transparent var(--bar));background-repeat:no-repeat;background-size:100% 4px;background-position:bottom}
+[data-benchmark] tbody tr:nth-child(even) :is(td,th){background-color:#f8fbfa}
+[data-benchmark] tbody tr:hover :is(td,th){background-color:#eef6f2}
+[data-benchmark] [data-view]:not([data-view=compare]) tbody td:first-child{position:sticky;left:0;text-align:left;background:white;box-shadow:1px 0 var(--line)}
+[data-benchmark] td{font-family:var(--mono)}
+@media(max-width:650px){
+ [data-benchmark] .bench-tabs button{padding:7px 9px;font-size:13px}
+ [data-benchmark] .bench-picker{width:100%;font-size:14px}
+ [data-choices]{grid-template-columns:minmax(0,1fr)}
+ [data-benchmark] dialog{padding:14px}
+ [data-benchmark] dialog input{font-size:16px}
+ [data-benchmark] :is(th,td){padding:11px 9px;font-size:12px}
+ [data-benchmark] th small{max-width:94px;overflow-wrap:anywhere;white-space:normal;font-size:10px}
+ [data-benchmark] .bench-facts span{line-height:1.35}
+}
+[data-benchmark] [data-view]:not([data-view=compare]) thead button:after{content:" ↕";font-weight:400;color:var(--muted)}
+[data-benchmark] [data-view]:not([data-view=compare]) th[aria-sort=ascending] button:after{content:" ↑"}
+[data-benchmark] [data-view]:not([data-view=compare]) th[aria-sort=descending] button:after{content:" ↓"}
