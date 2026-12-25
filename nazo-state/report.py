@@ -67,7 +67,7 @@ def extract(folder, meta, case, engine):
     return result
 
 
-def observation(row, meta, case, engine, raw, warm):
+def observation(row, meta, case, engine, raw, warm, *, warmup_limit=None):
     require(all(row[k] == v for k,v in meta.items()), 'order mismatch')
     require(row['verified']==case['keys'], 'missing verification')
     custom = case.get('family') in ('extended','dataset')
@@ -89,12 +89,12 @@ def observation(row, meta, case, engine, raw, warm):
     if 'cores' in case:
         audit.check_elapsed(row,case)
         if custom:
-            warm_result = extended.stats(warm,case,1)
+            warm_result = extended.stats(warm,case,1,warmup_limit=warmup_limit)
         else:
             warm_result = metrics(warm, case)
             response_bytes(warm, case)
         for phase,duration in ((warm_result,1),(result,case['seconds'])):
-            require(duration*.98 <= phase['elapsed'] <= duration*1.1+.05, 'wrong duration')
+            require(duration*.98 <= phase['elapsed'] <= ((warmup_limit if phase is warm_result else None) or duration*1.1+.05), 'wrong duration')
         start,end = row['runtime_before'],row['runtime_after']
         result.update(config=evidence.equivalence(row['config_before'],row['config_after'],start,end),
                       busiest_pct=evidence.busiest(row['thread_samples'], row['hz']),

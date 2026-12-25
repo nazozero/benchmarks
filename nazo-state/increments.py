@@ -1,6 +1,7 @@
 """Reusable cells are complete 12-round observations, never individual fast samples."""
 import hashlib
 import json
+import amend
 import math
 import re
 from statistics import median, quantiles
@@ -276,7 +277,7 @@ def summarize(plan, proofs, manifest, source):
         require(last<=row['started_ns']<=row['ended_ns']<=manifest['ended_ns'],'wrong window order')
         last=row['ended_ns']
         n=meta['arm']
-        result=observation(row,meta,case,plan['engines'][n],proof['measure'],proof['warmup'])
+        result=observation(row,meta,case,plan['engines'][n],proof['measure'],proof['warmup'],warmup_limit=amend.limit(plan,row))
         for field in ('evicted_keys','rdb_saves'):
             require(row['runtime_before'].get(field)==row['runtime_after'].get(field),'eviction or snapshot')
         require(result['wall']>0,'missing timing evidence')
@@ -340,9 +341,17 @@ def verify_batch(folder):
     data=json.loads((folder/'observations.json').read_bytes())
     if 'fleet' in plan:
         import fleet
+        if 'warmup_change' in data:
+            plan['_change']=amend.verify(folder,plan,data['warmup_change'])
         plan['_results']=fleet.analyze(plan,data['additional'],m,data['memory'][-1]['row']['ended_ns'])
         plan['_timeline']=list(fleet.timeline(plan,data))
         plan['_stages']=fleet.stages(plan,data)
+        if '_change' in plan:
+            amend.boundary(plan,data)
+        if 'cpu_change' in data:
+            import accounting
+            plan['_cpu_change']=accounting.verify(folder,plan,data['cpu_change'])
+            accounting.boundary(plan,data)
         data=data['memory']
     rows=summarize(plan,data,m,digest(folder/'COMPLETE.json'))
     return plan,rows
@@ -437,6 +446,10 @@ def replay(src,dst):
     for name,(plan,cells) in sorted(latest.items()):
         compatible(plan,baseline)
         rows.extend(cells)
+    if (src/'ack-no').exists():
+        import followup
+        parent=next(r['source'] for r in rows if r['db']=='nazo')
+        followup.stage(src/'ack-no',dst/'ack-no',dst/'increments'/parent)
     return rows
 
 
@@ -534,4 +547,7 @@ def describe(out):
     if (folder/'fleet.json').exists():
         import fleet
         fleet.render(resp)
+        if (folder/'ack-no').exists():
+            import followup
+            followup.render(resp)
     return evidence

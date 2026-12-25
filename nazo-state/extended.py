@@ -209,11 +209,11 @@ def prepare(case, path, batch):
     return [pair for _,_,checks in tasks for pair in checks]
 
 
-def stats(raw,case,duration):
+def stats(raw,case,duration,*,warmup_limit=None):
     count=raw['count']
     hist=raw['histogram']
     elapsed=raw['elapsed_ns']/1e9
-    require(duration<=elapsed<=duration*1.1+.05 and raw['clients']==case['threads']
+    require(duration<=elapsed<=(warmup_limit or duration*1.1+.05) and raw['clients']==case['threads']
             and raw['cycles']>=raw['clients'] and count==raw['cycles']*len(case['commands'])
             and raw['requests']==raw['cycles']*len(case['cycle']), 'incomplete cycles')
     require(hist and all(type(t) is int and type(n) is int and t>=0 and n>0 for t,n in hist)

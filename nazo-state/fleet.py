@@ -2,6 +2,7 @@
 import copy
 import csv
 import json
+import amend
 import math
 import os
 from pathlib import Path
@@ -424,7 +425,7 @@ def analyze(plan,data,manifest,last):
             row=proof['row']
             require(last<=row['started_ns']<row['ended_ns']<=manifest['ended_ns'],'overlapping mode window')
             last=row['ended_ns']
-            result=observation(row,meta,case,engine,proof['measure'],proof['warmup'])
+            result=observation(row,meta,case,engine,proof['measure'],proof['warmup'],warmup_limit=amend.limit(plan,row))
             start,end=row['runtime_before'],row['runtime_after']
             require(start.get('evicted_keys')==end.get('evicted_keys'),'evictions')
             if mode!='memory':
@@ -432,7 +433,14 @@ def analyze(plan,data,manifest,last):
                         'wrong persistence policy or confirmation')
                 for when in ('config_before','config_after'):
                     require(row[when].get('appendonly')!='no','AOF disabled')
-                require(all(s.get('aof_enabled')!='0' for s in (start,end)),'AOF inactive')
+                if engine.get('project')=='nazo' and engine['sha256']=='039b44e8adfaf1c1b79825da8c20329a3b0d0b735a6d3c22c764064b26916968':
+                    # v0.1.2 reports a constant Redis AOF flag even for its native WAL.
+                    require(engine['version']=='v0.1.2' and rec['confirmation']=='config' and
+                            all(row[k].get('appendonly')=='yes' for k in ('config_before','config_after'))
+                            and end['write_bytes']>start['write_bytes'],'native WAL unconfirmed')
+                    info['persistence_engine']='native WAL'
+                else:
+                    require(all(s.get('aof_enabled')!='0' for s in (start,end)),'AOF inactive')
             if meta['control']:
                 controls.setdefault(op,[]).append(result)
                 continue
@@ -467,6 +475,11 @@ def report(dst,plans):
     for name,p in plans.items():
         require('_results' in p and list(p['engines'])==[name],'missing fixed-host evidence')
         output[name]=dict(baseline=p['fleet']['baseline'],modes=p['_results'],stages=p.get('_stages',[]))
+    for n,p in plans.items():
+        if '_cpu_change' in p:
+            output[n]['cpu_change']=p['_cpu_change']['method']
+        if '_change' in p:
+            output[n]['warmup_change']=p['_change']
     bench.write(dst/'fleet.json',output)
     with (dst/'persistence.csv').open('w',encoding='utf8',newline='') as stream:
         writer=csv.writer(stream)
@@ -488,6 +501,10 @@ def render(resp):
 <p data-en="Services can move between matched hosts at committed window boundaries. Services on the same host take turns. CPU and memory baselines must be within a factor of 1.25 of the fleet median, storage within a factor of 2. Host differences can still affect results. Recovery measures process termination, not power loss.">各库可在完成窗口并保存检查点后迁移至同规格机器，同机服务按窗口轮换。CPU 和内存基线与组内中位数的比值须在 0.8–1.25 之间，存储须在 0.5–2 之间。机器个体差异仍可能影响结果。恢复测试模拟进程终止，不模拟断电。</p></section>''')
     root=resp/'measurements'
     hosts=json.loads((root/'fleet.json').read_bytes())
+    if any('warmup_change' in h for h in hosts.values()):
+        replace(resp/'methods.html','</section>', '<p data-en="Warmup requests run for 1 s. After the signed amendment, outstanding requests can drain until 3 s total (previously 1.15 s). Measurement limits are unchanged.">预热发压 1 秒。签名变更后，允许在总计 3 秒内收尾（此前为 1.15 秒）。正式计时标准不变。</p></section>')
+    if any(h.get('cpu_change') for h in hosts.values()):
+        replace(resp/'methods.html','</section>', '<p data-en="Following a signed accounting change, remaining persistence windows for Kevy, KeyDB, Redis and Valkey include server child processes via cgroup v2. Other windows use process CPU time.">签名计量变更后，Kevy、KeyDB、Redis 和 Valkey 后续持久化窗口通过 cgroup v2 计入服务端子进程。其余窗口使用进程 CPU 时间。</p></section>')
     initial=next(iter(hosts.values())).get('stages',[])
     if initial:
         settings=initial[0]['placement']['host']
@@ -504,6 +521,13 @@ def render(resp):
         if mode=='memory' or options[mode]:
             controls+=f'<option value="{mode}">{mode.title()}</option>'
     controls+='</select></label><p data-en="Counts and the main CSV cover memory runs. Each persistence chart uses only measured services for that mode. See coverage and recovery below.">顶部计数及主 CSV 对应内存模式。持久化图仅含该模式下完成测量的服务，支持范围及恢复结果见下方。</p>'
+    for name,host in hosts.items():
+        for mode,detail in host['modes'].items():
+            rec=detail.get('recovery',{})
+            if rec.get('missing') or rec.get('corrupt'):
+                controls+=(f'<p class="bench-info">{escape(name)} · {escape(mode)} · '
+                           f'<span data-en="After SIGKILL: {rec["missing"]:,} missing, {rec["corrupt"]:,} corrupt out of {rec["ack"]:,} acknowledged writes.">'
+                           f'强制终止进程后，{rec["ack"]:,} 条已确认写入中缺失 {rec["missing"]:,} 条，损坏 {rec["corrupt"]:,} 条。</span></p>')
     controls+='<span hidden data-persistent="'+escape(json.dumps(options,allow_nan=False,separators=(',',':')))+'"></span>'
     replace(resp/'results.html','<div class="bench-facts">',controls+'<div class="bench-facts">')
     def table(labels,rows):
