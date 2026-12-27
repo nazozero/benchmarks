@@ -440,9 +440,6 @@ def replay(src,dst):
     write(dst/'increments/index.json',refs)
     baseline=next(reversed(latest.values()))[0]
     rows=[]
-    if 'fleet' in baseline:
-        import fleet
-        fleet.report(dst,{name:p for name,(p,_) in latest.items()})
     for name,(plan,cells) in sorted(latest.items()):
         compatible(plan,baseline)
         rows.extend(cells)
@@ -450,6 +447,13 @@ def replay(src,dst):
         import followup
         parent=next(r['source'] for r in rows if r['db']=='nazo')
         followup.stage(src/'ack-no',dst/'ack-no',dst/'increments'/parent)
+    if 'fleet' in baseline:
+        import fleet
+        extra=None
+        if (src.parent/'retest').exists():
+            import retest
+            extra=retest.include(src.parent/'retest',dst.parent,latest['nazo'][0],rows)
+        fleet.report(dst,{name:p for name,(p,_) in latest.items()},extra)
     return rows
 
 
@@ -550,4 +554,13 @@ def describe(out):
         if (folder/'ack-no').exists():
             import followup
             followup.render(resp)
+    if (resp/'retest').exists():
+        import retest
+        evidence+=retest.describe(resp)
+        evidence=evidence.replace('<h3>nazo ·','<h3>nazo-state 0.1.2 ·')
+        replace(result,'data-en="Databases">数据库','data-en="Versions">参测版本')
+        replace(out/'index.html','9 servers','8 databases · 9 versions')
+        replace(out/'index.html','9 库实测','8 库 · 9 个版本')
+        for key,version in [('nazo','0.1.2'),('nazo020','0.2.0')]:
+            replace(resp/'analysis.html','<th>'+key+'</th>','<th>nazo-state '+version+'</th>')
     return evidence

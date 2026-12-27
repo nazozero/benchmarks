@@ -89,10 +89,6 @@ def build(src, out):
                 block += f'<a download href="measurements/{batch}/{path}">{name}</a> '
             block += '</details></article>'
         replace(out/'resp'/'trust.html','<!-- verified -->','<!-- verified -->'+block)
-    if (src/'resp/retest').exists():
-        import retest
-        retest.render(src/'resp/retest',out/'resp')
-        replace(out/'resp/index.html','<a href="#methods">','<a href="#retest"><span data-en="0.2.0 retest">0.2.0 复测</span></a><a href="#methods">')
     import vector_report
     vector_report.render(src/'resp',out/'resp')
     replace(out/'correctness/index.html','<a href="#notes">','<a href="#vectors"><span data-en="Vectors">向量检索</span></a><a href="#notes">')

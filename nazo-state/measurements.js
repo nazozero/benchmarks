@@ -1,4 +1,4 @@
-export const names = {__proto__:null,nazo:'NazoState', redis:'Redis', valkey:'Valkey', keydb:'KeyDB',
+export const names = {__proto__:null,nazo:'NazoState', nazo020:'nazo-state 0.2.0', redis:'Redis', valkey:'Valkey', keydb:'KeyDB',
   kividb:'KiviDB', kevy:'Kevy', dragonfly:'Dragonfly', garnet:'Garnet'};
 const format = n => n.toLocaleString('en-US',{maximumFractionDigits:2});
 const mean = values => values.length === 1 ? values[0] :
@@ -198,6 +198,7 @@ export function mount(section,memory){
   const views=[...section.querySelectorAll('[data-view]')];
   const modes={memory,...JSON.parse(find('[data-persistent]')?.dataset.persistent||'{}')};
   const versions=new Map(memory.map(r=>[r.db,r.version]));
+  if(versions.has("nazo020"))names.nazo="nazo-state 0.1.2";
   for(const db of versions.keys()) if(!Object.hasOwn(names,db))names[db]=db;
   let mode='memory',view='compare',metric='speed',selected='',sort=1,dir=-1;
   let rows,cases,common,points,say=zh=>zh;
@@ -394,7 +395,7 @@ export function mount(section,memory){
     const peak=Math.max(...points.map(p=>p.x));
     for(const p of sorted){
       const tr=body.insertRow(),th=document.createElement('th');th.scope='row';th.textContent=names[p.db];
-      const version=document.createElement('small');version.textContent=p.version+(p.threads?' · '+p.threads+say(' 线程',' threads'):'');
+      const version=document.createElement('small');version.textContent=(versions.has('nazo020')&&['nazo','nazo020'].includes(p.db)?'':p.version)+(p.threads?' · '+p.threads+say(' 线程',' threads'):'');
       th.append(version);tr.append(th);tr.classList.toggle('front',p.front);
       columns.slice(1).forEach(([,get],i)=>{
         const td=tr.insertCell(),v=get(p);
@@ -419,6 +420,20 @@ export function mount(section,memory){
         p[k]=values.length%2?values[i]:(values[i-1]+values[i])/2;
       }
     }
+    const change=find('[data-release-change]');
+    if(change){
+      const previous=points.find(p=>p.db==='nazo'),current=points.find(p=>p.db==='nazo020');
+      change.hidden=!(previous&&current);
+      if(!change.hidden){
+        const delta=(value,base)=>{
+          const pct=(value/base-1)*100;
+          return (pct>0?'+':'')+format(pct)+'%';
+        };
+        change.textContent='nazo-state 0.1.2 → 0.2.0 · '+say('吞吐量 ','Throughput ')+delta(current.x,previous.x)+
+          ' · P50 '+delta(current.p50,previous.p50)+' · P99 '+delta(current.y,previous.y)+
+          (mode==='everysec'?' · ack-after-write no':'');
+      }
+    }
     svg.closest('figure').hidden=!points.length;
     const focused=list.contains(document.activeElement);
     find('[data-current]').textContent=title(selected);
@@ -430,7 +445,7 @@ export function mount(section,memory){
       if(cases.find(c=>key(c)===key(id))!==id)continue;
       shortcuts.append(button(details(id).label,()=>choose(prefer(cases.filter(c=>key(c)===key(id)))),!!selected&&key(selected)===key(id)));
     }
-    find('[data-selection]').textContent=title(selected)+' · '+points.length+say(' 个服务',' services')+
+    find('[data-selection]').textContent=title(selected)+' · '+points.length+say(' 个版本',' versions')+
       (metric==='quality'?say(' · A/A 为重复对照偏差，综合值取各场景中位数。',' · A/A shows repeat deviations, median across workloads.'):'');
     tabs('[data-metrics]',{speed:say('性能','Performance'),cpu:say('资源','Resources'),quality:say('重复性','Repeatability')},metric,k=>{metric=k;sort=1;dir=-1;draw()});
     table();plot(svg,points,selected,say);

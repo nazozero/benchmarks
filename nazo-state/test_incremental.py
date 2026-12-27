@@ -305,6 +305,21 @@ class Replay(unittest.TestCase):
         self.p=archived(self.folder)
         self.p['reuse'],self.p['pending']=inc.select(self.p,self.records)
 
+    def test_release_comparison(self):
+        if not (self.site/'resp/retest').exists():
+            self.skipTest('no second release')
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)/'measurements'
+            rows=inc.replay(self.folder,folder)
+            versions={r['db']:r['version'] for r in rows}
+            self.assertEqual((versions['nazo'],versions['nazo020']),('v0.1.2','v0.2.0'))
+            self.assertEqual(len({(r['case'],r['db']) for r in rows}),44*9)
+            hosts=json.loads((folder/'fleet.json').read_bytes())
+            ack=json.loads((folder/'ack-no/result.json').read_bytes())
+            self.assertEqual(hosts['nazo']['modes']['everysec'],ack['everysec'])
+            self.assertNotEqual(hosts['nazo']['original_everysec'],ack['everysec'])
+            self.assertEqual(set(hosts),set(versions))
+
     def test_original(self):
         self.assertEqual(len(self.records),152)
         self.assertEqual(len(self.p['cases']),38)

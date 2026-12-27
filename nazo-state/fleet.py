@@ -472,7 +472,7 @@ def analyze(plan,data,manifest,last):
     return summary
 
 
-def report(dst,plans):
+def report(dst,plans,extra=None):
     check_rotation(plans)
     compare_baselines({n:p['fleet'] for n,p in plans.items()})
     first=next(iter(plans.values()))
@@ -486,18 +486,27 @@ def report(dst,plans):
             output[n]['cpu_change']=p['_cpu_change']['method']
         if '_change' in p:
             output[n]['warmup_change']=p['_change']
+    if extra is not None:
+        # Keep both signed runs intact. Only the displayed comparison selects the matching ACK policy.
+        old=output['nazo']
+        old['original_everysec']=old['modes']['everysec']
+        old['modes']=dict(old['modes'],everysec=json.loads((dst/'ack-no/result.json').read_bytes())['everysec'])
+        output['nazo020']=extra
+        output['nazo020']['version']='v0.2.0'
+        for n,p in plans.items():
+            output[n]['version']=p['engines'][n]['version']
     bench.write(dst/'fleet.json',output)
     with (dst/'persistence.csv').open('w',encoding='utf8',newline='') as stream:
         writer=csv.writer(stream)
         keys=('ops_s','p50_us','p99_us','cpu_cores','Pss','aa_ops_s_pct','aa_p99_us_pct')
-        writer.writerow(['service','mode','case','status',*keys])
+        writer.writerow(['service','mode','case','status',*keys,'version'])
         for name,data in output.items():
             for mode in MODES[1:]:
                 detail=data['modes'][mode]
                 for op in OPS:
                     values=detail.get('cases',{}).get(op,{})
                     status=detail['status'] if values or detail['status']!='ok' else 'unsupported'
-                    writer.writerow([name,mode,op,status,*[values.get(k) for k in keys]])
+                    writer.writerow([name,mode,op,status,*[values.get(k) for k in keys],data.get('version','')])
 
 
 def render(resp):
