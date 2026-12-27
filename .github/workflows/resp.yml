@@ -33,6 +33,7 @@ jobs:
           rustc --edition=2021 -O cycle.rs -o /tmp/cycle-client
           node --input-type=module --check < measurements.js
           /usr/bin/python3 -B pages.py ../archive /tmp/verified-site
+          node readme-chart.mjs /tmp/verified-site/resp/measurements
   smoke:
     if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[offline-only]')
     runs-on: ubuntu-24.04
