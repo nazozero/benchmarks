@@ -1,5 +1,6 @@
 """Offline fixture. No database or public benchmark data."""
 
+import gzip
 import json
 import os
 import socketserver
@@ -26,7 +27,9 @@ class Handler(socketserver.StreamRequestHandler):
                 return
             cmd = msg[0].decode()
             args = msg[1:]
-            if cmd == "PING":
+            if cmd == "CONFIG":
+                out = wire.pack([b"appendfsync", b"always"])
+            elif cmd == "PING":
                 out = b"+PONG\r\n"
             else:
                 if cmd == "DEL":
@@ -157,6 +160,7 @@ class Checks(unittest.TestCase):
                 signer=digest(root / "signer.pem"),
                 expected=[list(range(10))] * 512,
                 count=12,
+                dataset="a" * 64,
                 dim=4,
                 metric="cosine",
                 k=10,
@@ -170,7 +174,7 @@ class Checks(unittest.TestCase):
                 order=["1-fixture"],
             )
             run.signed(root, "plan", plan, key, False)
-            probes = [record() for _ in report.CANDIDATES]
+            probes = [record()] + [dict(unsupported=True, recall=-1)] * 3
             series = dict(
                 rounds=[record(r) for r in range(12)],
                 controls=[record(r) for r in report.CONTROLS],
@@ -179,8 +183,15 @@ class Checks(unittest.TestCase):
                 "1-fixture": dict(
                     status="ok",
                     api="ft",
-                    build=dict(load_and_probe_ns=2, insert_ns=1, pss_kib=1),
-                    recovery=dict(status="passed"),
+                    build=dict(
+                        load_and_probe_ns=2,
+                        insert_ns=1,
+                        pss_kib=1,
+                        sampled_peak_pss_kib=2,
+                    ),
+                    recovery=dict(
+                        status="passed", confirmation="config", restart_and_verify_ns=1
+                    ),
                     probes=probes,
                     selection=report.choose(probes),
                     series={"0": {"1": series}},
@@ -189,13 +200,15 @@ class Checks(unittest.TestCase):
                     ),
                 )
             }
-            run.checkpoint.write(root / "results.json", run.canonical(results))
+            run.checkpoint.write(
+                root / "results.json.gz", gzip.compress(run.canonical(results), mtime=0)
+            )
             run.signed(
                 root,
                 "COMPLETE",
                 dict(
                     plan=digest(root / "plan.json"),
-                    results=digest(root / "results.json"),
+                    results=digest(root / "results.json.gz"),
                     start=1,
                     end=2,
                 ),
@@ -210,6 +223,24 @@ class Checks(unittest.TestCase):
             with self.assertRaises((ValueError, FileNotFoundError)):
                 report.stage(root, root / "export")
             self.assertFalse((root / "export").exists())
+            import shutil
+            from unittest.mock import patch
+
+            src = root / "web"
+            dst = root / "out"
+            src.mkdir()
+            dst.mkdir()
+
+            def stub_stage(_, folder):
+                folder.mkdir()
+                for f in ("plan.json", "results.json.gz"):
+                    shutil.copyfile(root / f, folder / f)
+                return report.verify(root, False)
+
+            (src / "vector").mkdir()
+            with patch.object(report, "stage", stub_stage):
+                report.render(src, dst)
+            self.assertIn("Recall@10", (dst / "vectors.html").read_text())
             changed = record(1)
             changed["qps"] += 1
             with self.assertRaises(ValueError):
@@ -217,7 +248,7 @@ class Checks(unittest.TestCase):
             series["rounds"].pop()
             with self.assertRaises(ValueError):
                 report.summary(series["rounds"], series["controls"])
-            (root / "results.json").write_bytes(b"{}")
+            (root / "results.json.gz").write_bytes(b"{}")
             with self.assertRaises(ValueError):
                 report.verify(root, False)
 

@@ -1,8 +1,10 @@
 """Scoring and public verification for the independent vector track."""
 
+import gzip
 import json
 import math
 import random
+import re
 import statistics as st
 
 import attest
@@ -112,10 +114,15 @@ def verify(root, formal=True):
     p = json.loads(plan.read_bytes())
     m = json.loads(complete.read_bytes())
     require(
-        p["protocol"] == "resp-vector-v1"
+        type(p["count"]) is int
+        and p["count"] >= 10
+        and type(p["dim"]) is int
+        and p["dim"] > 0
+        and re.fullmatch(r"[0-9a-f]{64}", p["dataset"])
+        and p["protocol"] == "resp-vector-v1"
         and p["signer"] == digest(root / "signer.pem")
         and m["plan"] == digest(plan)
-        and m["results"] == digest(root / "results.json"),
+        and m["results"] == digest(root / "results.json.gz"),
         "changed vector evidence",
     )
     if formal:
@@ -171,7 +178,7 @@ def verify(root, formal=True):
         len(p["order"]) == len(p["jobs"]) and set(p["order"]) == set(p["jobs"]),
         "invalid job order",
     )
-    results = json.loads((root / "results.json").read_bytes())
+    results = json.loads(gzip.decompress((root / "results.json.gz").read_bytes()))
     require(set(results) == set(p["jobs"]), "missing jobs")
     rows = []
     for name in p["servers"]:
@@ -196,7 +203,9 @@ def verify(root, formal=True):
                 audit_window(probe, p, 1)
         require(
             item["api"] in ("vsim", "idx", "ft")
-            and item["build"]["load_and_probe_ns"] >= item["build"]["insert_ns"] > 0,
+            and item["build"]["load_and_probe_ns"] >= item["build"]["insert_ns"] > 0
+            and min(item["build"]["sampled_peak_pss_kib"], item["build"]["pss_kib"])
+            > 0,
             "invalid build",
         )
         if p["jobs"][job][1] == len(p["environment"]["server"]):
@@ -209,11 +218,20 @@ def verify(root, formal=True):
                 ),
                 "invalid stability",
             )
+            if item["recovery"]["status"] == "passed":
+                require(
+                    item["recovery"]["confirmation"]
+                    in ("config", "launch+recovery", "info")
+                    and item["recovery"]["restart_and_verify_ns"] > 0,
+                    "missing recovery evidence",
+                )
             require(
                 item["recovery"]["status"] in ("passed", "unsupported"),
                 "invalid recovery",
             )
-        chosen = {str(i) for i in item["selection"].values() if i is not None}
+        chosen = {
+            str(i) for i, r in enumerate(item["probes"]) if not r.get("unsupported")
+        }
         require(chosen and set(item["series"]) == chosen, "missing operating point")
         for candidate, series in item["series"].items():
             require(
@@ -248,7 +266,7 @@ FILES = (
     "plan.sig",
     "plan.tsr",
     "signer.pem",
-    "results.json",
+    "results.json.gz",
     "COMPLETE.json",
     "COMPLETE.sig",
     "COMPLETE.tsr",
@@ -260,12 +278,13 @@ FILES = (
 def stage(src, dst):
     """Export only signed public files, never the resume key or server logs."""
     import shutil
+    from pathlib import Path
     from tempfile import TemporaryDirectory
 
     require(not dst.exists(), "refusing to replace existing evidence")
     dst.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=dst.parent) as temp:
-        tmp = dst.parent.resolve() / temp / "vector"
+        tmp = Path(temp) / "vector"
         tmp.mkdir()
         for name in FILES:
             require(not (src / name).is_symlink(), "unexpected link")
@@ -309,7 +328,7 @@ def render(src, out):
         dst = out / "vector"
         rows = stage(src / "vector", dst)
         plan = json.loads((dst / "plan.json").read_bytes())
-        results = json.loads((dst / "results.json").read_bytes())
+        results = json.loads(gzip.decompress((dst / "results.json.gz").read_bytes()))
         body += f"<p>{plan['count']:,} × {plan['dim']} · FP32 · Cosine · SHA-256</p><code>{plan['dataset']}</code>"
         for cores in sorted({v[1] for v in plan["jobs"].values()}):
             for clients in plan["clients"]:
@@ -369,7 +388,7 @@ def render(src, out):
                 body += bi("不支持", "Unsupported")
             else:
                 build = item["build"]
-                body += f"{escape(item['api'])} · {build['load_and_probe_ns'] / 1e9:.2f} s · PSS {build['pss_kib'] / 1024:.1f} MiB"
+                body += f"{escape(item['api'])} · {build['load_and_probe_ns'] / 1e9:.2f} s · PSS {build['pss_kib'] / 1024:.1f} MiB · peak {build['sampled_peak_pss_kib'] / 1024:.1f} MiB"
                 if "stability" in item:
                     blocks = item["stability"]["blocks"]
                     body += (

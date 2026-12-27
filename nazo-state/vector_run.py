@@ -1,6 +1,7 @@
 """Linux vector track. Only run starts services. No shared keyspace or supplied ports."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import math
@@ -210,7 +211,7 @@ def exercise(index, proc, port, inputs, plan, save):
         "calibration", lambda: dict(probes=probes, selection=choose(probes))
     )
     probes, selection = selection["probes"], selection["selection"]
-    winners = sorted({i for i in selection.values() if i is not None})
+    winners = [i for i, probe in enumerate(probes) if not probe.get("unsupported")]
     require(winners, "no calibrated point reaches minimum recall")
     series = {}
     for candidate in winners:
@@ -298,6 +299,7 @@ def recovery(engine, cores, folder, api):
     if engine["project"] == "kevy":
         fleet.configure(folder, persistent)
     with service(persistent, cores, folder, crash=True) as (proc, port):
+        confirmation = fleet.confirm(port, persistent)
         with closing(v.Client(port, "crash", v.Silent(), 30)) as c:
             idx = v.Index(c, api, 4)
             for i in range(8):
@@ -316,13 +318,16 @@ def recovery(engine, cores, folder, api):
             idx.expect((5, 3, 0, 0), [2, 4, 1, 5, 6, 7, 0])
             idx.put(3, (1, 0, 0, 0))
             idx.wait((1, 0, 0, 0), [3])
-    return dict(status="passed", restart_and_verify_ns=time.perf_counter_ns() - t)
+            verified = time.perf_counter_ns()
+    return dict(
+        status="passed", confirmation=confirmation, restart_and_verify_ns=verified - t
+    )
 
 
 def provision(specs, cache, offline):
     """Optional pinned standalone server assets, never installed system-wide."""
-    import shutil
     import re
+    import shutil
 
     prepared = {}
     for name, spec in specs.items():
@@ -526,9 +531,14 @@ def run(root, source, services, formal):
                         result["api"] = api
                         if count == len(env["server"]):
                             point = next(
-                                i
-                                for i in reversed(list(result["selection"].values()))
-                                if i is not None
+                                (
+                                    i
+                                    for i in reversed(
+                                        list(result["selection"].values())
+                                    )
+                                    if i is not None
+                                ),
+                                0,
                             )
                             result["stability"] = save(
                                 job + "-stable",
@@ -556,13 +566,15 @@ def run(root, source, services, formal):
             (root / f"{job}-{time.time_ns()}.log").write_text(traceback.format_exc())
             print(job, "failed", exc, flush=True)
     require(not errors, "incomplete jobs " + str(errors))
-    checkpoint.write(root / "results.json", canonical(results))
+    checkpoint.write(
+        root / "results.json.gz", gzip.compress(canonical(results), mtime=0)
+    )
     signed(
         root,
         "COMPLETE",
         dict(
             plan=plan_sha,
-            results=digest(root / "results.json"),
+            results=digest(root / "results.json.gz"),
             start=int(start.read_text()),
             end=time.time_ns(),
         ),
