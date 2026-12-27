@@ -17,6 +17,8 @@ jobs:
           persist-credentials: false
       - name: Ensure upstream fixture parser is available
         run: /usr/bin/python3 -c 'import yaml' || (sudo apt-get update -qq && sudo apt-get install -y python3-yaml)
+      - name: Install offline dataset reader
+        run: sudo apt-get update -qq && sudo apt-get install -y python3-h5py
       - name: Verify archived signatures, offline campaigns and report rendering
         working-directory: nazo-state
         env:

@@ -450,3 +450,34 @@ fault("full", "everysec")
 fault("eio", "no")
 
 fault("full", "everysec", crash=True)
+
+
+def vector_recovery(api, commands, mode):
+    @labcase(f"storage.vector-{api}-{mode}", commands)
+    def verify(t):
+        from .vector import Index
+        n = t.node("vector", mode)
+        idx = Index(n.db, api, 4)
+        for i in range(8):
+            idx.put(i, (8-i, i, 0, 0))
+        idx.put(0, (-1, 0, 0, 0))
+        idx.remove(3)
+        if mode != "always":
+            barrier(n, mode, required=True)
+        after_crash(n, "vector-disk")
+        idx.c = n.db
+        idx.wait((1, 0, 0, 0), [1, 2, 4, 5, 6, 7, 0])
+        idx.expect((-1, 0, 0, 0), [0])
+        idx.expect((5, 3, 0, 0), [2, 4, 1, 5, 6, 7, 0])
+        idx.put(3, (1, 0, 0, 0))
+        idx.wait((1, 0, 0, 0), [3])
+        return {"mode": mode, "api": api, "acknowledged": 10}
+
+
+for _api, _commands in [
+    ("vsim", "VADD VREM VSIM"),
+    ("ft", "FT.CREATE FT.SEARCH HSET DEL"),
+    ("idx", "IDX.CREATE IDX.QUERY HSET DEL"),
+]:
+    for _mode in ("always", "everysec"):
+        vector_recovery(_api, _commands, _mode)

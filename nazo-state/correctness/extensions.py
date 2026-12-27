@@ -176,3 +176,24 @@ def dictionary(t):
     eq(sorted(t.db("FT.DICTDUMP", "d")), [b"alpha", b"beta"])
     t.db.check("FT.DICTDEL d beta", 1)
     t.db.check("FT.DICTDUMP d", [b"alpha"])
+
+
+@case("vector.cosine-vsim", "VADD VSIM VREM DEL")
+def vector_vsim(t):
+    from .vector import check, boundary
+    check(t.db, "vsim")
+    boundary(t.db, "vsim")
+
+
+@case("vector.cosine-ft", "FT.CREATE FT.SEARCH FT.DROPINDEX HSET DEL")
+def vector_ft(t):
+    from .vector import check, boundary
+    check(t.db, "ft")
+    boundary(t.db, "ft")
+
+
+@case("vector.cosine-idx", "IDX.CREATE IDX.QUERY IDX.DROP HSET DEL")
+def vector_idx(t):
+    from .vector import check, boundary
+    check(t.db, "idx")
+    boundary(t.db, "idx")
