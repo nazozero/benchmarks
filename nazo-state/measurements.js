@@ -1,4 +1,4 @@
-const names = {__proto__:null,nazo:'nazo-state', redis:'Redis', valkey:'Valkey', keydb:'KeyDB',
+export const names = {__proto__:null,nazo:'NazoState', redis:'Redis', valkey:'Valkey', keydb:'KeyDB',
   kividb:'KiviDB', kevy:'Kevy', dragonfly:'Dragonfly', garnet:'Garnet'};
 const format = n => n.toLocaleString('en-US',{maximumFractionDigits:2});
 const mean = values => values.length === 1 ? values[0] :
@@ -27,7 +27,14 @@ function workload(id, say) {
     (clients === 'c1' ? say('单连接 · P1','1 client · P1') : pipe.toUpperCase());
 }
 
-function summarize(rows, selected) {
+export function workloads(rows) {
+  const cases=[...new Set(rows.map(r=>r.case))];
+  const services=new Set(rows.map(r=>r.db));
+  const common=cases.filter(c=>rows.filter(r=>r.case===c&&r.status!=='unsupported').length===services.size);
+  return {cases,services,common};
+}
+
+export function summarize(rows, selected) {
   const cases = new Map();
   for (const row of rows) {
     if (selected && row.case !== selected) continue;
@@ -484,11 +491,11 @@ export function mount(section,memory){
     });
     for(const n of section.querySelectorAll('[data-notice]'))n.hidden=n.dataset.notice!==mode;
     rows=modes[mode].map(r=>({...r,version:versions.get(r.db)}));
-    cases=[...new Set(rows.map(r=>r.case))];
-    const services=new Set(rows.map(r=>r.db));
-    common=cases.filter(c=>rows.filter(r=>r.case===c&&r.status!=='unsupported').length===services.size);
+    const scope=workloads(rows);
+    cases=scope.cases;
+    common=scope.common;
     const facts=section.querySelectorAll('.bench-facts strong');
-    facts[0].textContent=services.size;facts[1].textContent=cases.length;
+    facts[0].textContent=scope.services.size;facts[1].textContent=cases.length;
     if(find('[data-modes]'))facts[3].textContent=format(rows.filter(r=>r.status!=='unsupported').length*Number(facts[2].textContent));
     find('.bench-export').href='measurements/'+(mode==='memory'?'eight48':'persistence')+'.csv';
     search.placeholder=say('搜索 GET、16核、P16…','Search GET, 16 vCPU, P16…');
