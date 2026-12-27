@@ -144,6 +144,8 @@ def window(pool, clients, index, commands, order, train, q, truth, proc):
         client_busy=busy,
         limited=busy > 95,
         server_cores=cpu / elapsed,
+        server_cpu_ns=cpu,
+        workers=[list(r[:3]) for r in results],
         pss_kib=measure.memory(proc.pid)["Pss"],
         elapsed_ns=elapsed,
         query_order=indices,
@@ -340,7 +342,7 @@ def engines(config):
     return result
 
 
-def freeze(root, services, source, formal):
+def freeze(root, services, source, formal, inputs):
     cpus = two_hour.discover()
     host = bench.host(cpus["server_cpus"] + cpus["client_cpus"])
     info = hardware.collect(dict(**cpus, host=host, disk=str(root)))
@@ -353,6 +355,13 @@ def freeze(root, services, source, formal):
             jobs[f"{count}-{name}"] = [name, count]
     return dict(
         protocol="resp-vector-v1",
+        expected=inputs[2],
+        count=len(inputs[0]),
+        dim=inputs[0].shape[1],
+        metric="cosine",
+        k=10,
+        rounds=12,
+        stability_seconds=300,
         formal=formal,
         environment=increments.environment(info),
         clients=sorted(
@@ -400,7 +409,8 @@ def run(root, source, services, formal):
         require(not (root / "plan.json").exists(), "missing recovery key")
         checkpoint.write(key, attest.keys(root))
     private = key.read_bytes()
-    plan = freeze(root, services, source, formal)
+    inputs = dataset(source)
+    plan = freeze(root, services, source, formal, inputs)
     signed(root, "plan", plan, private, formal)
     if (root / "COMPLETE.json").exists():
         signed(
@@ -418,7 +428,6 @@ def run(root, source, services, formal):
     plan_sha = digest(root / "plan.json")
     env = plan["environment"]
     os.sched_setaffinity(0, env["client"])
-    inputs = dataset(source)
     require(digest(source) == plan["dataset"], "dataset changed")
     save = journal(root, private, plan_sha)
     results = {}
@@ -440,7 +449,7 @@ def run(root, source, services, formal):
                     service(engine, cores, folder) as (proc, port),
                     closing(v.Client(port, "setup", v.Silent(), 60)) as c,
                 ):
-                    for api in ("vsim", "ft", "idx"):
+                    for api in ("ft", "vsim", "idx"):
                         try:
                             v.check(c, api)
                         except v.ReplyError as e:
@@ -518,8 +527,20 @@ def main():
     p.add_argument("--services", type=Path)
     p.add_argument("--data", type=Path, default=Path("glove-100-angular.hdf5"))
     p.add_argument("--offline", action="store_true")
+    p.add_argument("--export", type=Path)
     args = p.parse_args()
     if args.action == "review":
+        if args.data.exists():
+            plan = json.loads((args.root / "plan.json").read_bytes())
+            require(
+                digest(args.data) == plan["dataset"]
+                and dataset(args.data)[2] == plan["expected"],
+                "dataset or truth mismatch",
+            )
+        if args.export:
+            from vector_report import stage
+
+            stage(args.root, args.export)
         print(json.dumps(verify(args.root, not args.offline), indent=2))
         return
     import fcntl

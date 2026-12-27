@@ -86,6 +86,9 @@ def build(src, out):
                 block += f'<a download href="measurements/{batch}/{path}">{name}</a> '
             block += '</details></article>'
         replace(out/'resp'/'trust.html','<!-- verified -->','<!-- verified -->'+block)
+    import vector_report
+    vector_report.render(src/'resp',out/'resp')
+    replace(out/'resp/index.html','<a href="#analysis">','<a href="#vectors"><span data-en="Vectors">向量检索</span></a><a href="#analysis">')
     for name in ('correctness','resp'):
         folder = src/name/'public'
         if folder.exists():

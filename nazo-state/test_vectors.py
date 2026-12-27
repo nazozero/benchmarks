@@ -1,6 +1,7 @@
 """Offline fixture. No database or public benchmark data."""
 
 import os
+import json
 import socketserver
 import sys
 import tempfile
@@ -28,10 +29,18 @@ class Handler(socketserver.StreamRequestHandler):
             if cmd == "PING":
                 out = b"+PONG\r\n"
             else:
+                if cmd == "DEL":
+                    self.server.db.docs.clear()
                 if cmd == "VSIM":
                     args[4] = int(args[4])
                 try:
                     value = self.server.db(cmd, *args)
+                    if cmd in ("VADD", "VREM", "DEL"):
+                        Path("docs.json").write_text(
+                            json.dumps(
+                                {k.decode(): v for k, v in self.server.db.docs.items()}
+                            )
+                        )
                     out = (
                         wire.pack(value)
                         if isinstance(value, list)
@@ -98,6 +107,19 @@ class Checks(unittest.TestCase):
                         )
                         self.assertEqual(result["recall"], 1)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux crash fixture")
+    def test_crash(self):
+        engine = dict(
+            argv=[sys.executable, str(Path(__file__).resolve()), "fixture", "{port}"],
+            project="nazo",
+            module_hashes={},
+        )
+        with tempfile.TemporaryDirectory() as d:
+            recovery = run.recovery(
+                engine, [min(os.sched_getaffinity(0))], Path(d) / "crash", "vsim"
+            )
+            self.assertEqual(recovery["status"], "passed")
+
     def test_hdf5(self):
         try:
             import h5py
@@ -121,4 +143,9 @@ if __name__ == "__main__" and sys.argv[1:2] == ["fixture"]:
         ("127.0.0.1", int(sys.argv[2])), Handler
     ) as server:
         server.db = Exact()
+        if Path("docs.json").exists():
+            server.db.docs = {
+                k.encode(): v
+                for k, v in json.loads(Path("docs.json").read_bytes()).items()
+            }
         server.serve_forever()
