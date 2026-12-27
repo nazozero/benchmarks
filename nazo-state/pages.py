@@ -88,6 +88,8 @@ def build(src, out):
         replace(out/'resp'/'trust.html','<!-- verified -->','<!-- verified -->'+block)
     import vector_report
     vector_report.render(src/'resp',out/'resp')
+    replace(out/'correctness/index.html','<a href="#notes">','<a href="#vectors"><span data-en="Vectors">向量检索</span></a><a href="#notes">')
+    shutil.copyfile(Path(__file__).with_name('vector_checks.html'),out/'correctness/vectors.html')
     replace(out/'resp/index.html','<a href="#analysis">','<a href="#vectors"><span data-en="Vectors">向量检索</span></a><a href="#analysis">')
     for name in ('correctness','resp'):
         folder = src/name/'public'

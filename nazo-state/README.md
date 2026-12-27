@@ -98,3 +98,17 @@ python3 -B pages.py ../gh-pages ../verified-site
 The verifier checks signatures, both RFC 3161 timestamps and file digests, then recomputes measurements. Online runs send SHA-256 digests and timestamp protocol metadata to FreeTSA. Missing timestamps block publication. Quality notes and paired statistical tests are separate from publication.
 
 [Detailed protocol (中文)](PROTOCOL.zh-CN.md) · [Correctness tests (中文)](correctness/README.md) · [Embedded acceptance](acceptance/README.md)
+
+## Vector retrieval
+
+Use an isolated loopback server. Run `python -m correctness.vector check check.json` for VSIM, FT and IDX checks. Use `python -m correctness.vector bench run.json --api ft --port 6379` for a single-connection P1 synthetic cosine baseline. Pick one API per engine before measuring, with identical resource budgets. The default uses 1,000 normalized FP32 vectors, 128 dimensions, 100 queries, K=10 and 12 rounds. Each round must reach 95% recall. Results below that target are retained. Report recall alongside QPS and P50/P95/P99. This does not measure saturation.
+
+Run `python -m correctness.vector review a.json b.json` to regenerate exact neighbors and check raw results, timings and compatible workload settings. This checks consistency only. Machine equivalence, signed provenance and Pages publication are outside this standalone command.
+
+## Linux vector matrix
+
+On an isolated Linux host with Python 3.11+, venv and OpenSSL 3, run `bash run-vectors.sh ./run01` to start a real campaign. Repeat with the same directory to resume. Installed servers are discovered on PATH. The launcher installs Python dependencies in a private environment. Optional `--services` JSON maps labels to presets, custom foreground loopback argv with {port}, or pinned standalone executables with preset, HTTPS url and sha256. Additional vendor runtime dependencies and modules must be available.
+
+The default dataset is [ANN-Benchmarks GloVe 100 angular](https://github.com/erikbern/ann-benchmarks). Use --data for an angular HDF5 train/test split. The driver computes exhaustive cosine neighbors for 512 queries. Use the first 128 to calibrate default and EF 16/64/256 at 90/95/99% recall, then 384 disjoint evaluation queries, twelve rounds and two A/A repeats per operating point. CPU pools are disjoint, with 1/4/8/16/max server tiers and up to 16 client processes. The 95% bootstrap intervals describe within-run variability. Reported build time includes ingestion and sampled visibility. The largest tier adds five minutes of single-client stability and process recovery when an always preset exists.
+
+FreeTSA receives digests only. Never publish the private run directory. With the original dataset and Python dependencies, run `python3 vector_run.py review ./run01 --export ../website/resp/vector` to stage verified public files. Offline runs cannot be exported.

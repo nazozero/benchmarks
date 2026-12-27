@@ -171,8 +171,11 @@ def pool_for(port, clients):
 def exercise(index, proc, port, inputs, plan, save):
     train, q, truth = inputs
     start = time.perf_counter_ns()
+    peak = measure.memory(proc.pid)["Pss"]
     for i, x in enumerate(train):
         index.put(i, x)
+        if i % 4096 == 0:
+            peak = max(peak, measure.memory(proc.pid)["Pss"])
     loaded = time.perf_counter_ns()
     for i in sorted(
         {0, len(train) - 1, *range(0, len(train), max(1, len(train) // 64))}
@@ -181,6 +184,7 @@ def exercise(index, proc, port, inputs, plan, save):
     ready = time.perf_counter_ns()
     build = dict(
         insert_ns=loaded - start,
+        sampled_peak_pss_kib=max(peak, measure.memory(proc.pid)["Pss"]),
         load_and_probe_ns=ready - start,
         pss_kib=measure.memory(proc.pid)["Pss"],
     )
@@ -315,13 +319,57 @@ def recovery(engine, cores, folder, api):
     return dict(status="passed", restart_and_verify_ns=time.perf_counter_ns() - t)
 
 
-def engines(config):
+def provision(specs, cache, offline):
+    """Optional pinned standalone server assets, never installed system-wide."""
+    import shutil
+    import re
+
+    prepared = {}
+    for name, spec in specs.items():
+        if not isinstance(spec, dict):
+            prepared[name] = spec
+            continue
+        project = spec["preset"]
+        require(
+            project in auto.COMMANDS
+            and re.fullmatch("[0-9a-f]{64}", spec["sha256"])
+            and spec["url"].startswith("https://"),
+            "invalid server asset",
+        )
+        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        binary = cache / spec["sha256"]
+        if not binary.exists():
+            require(not offline, "missing pinned server")
+            with tempfile.TemporaryDirectory(dir=cache) as directory:
+                tmp = Path(directory) / "asset"
+                with (
+                    urlopen(spec["url"], timeout=90) as response,
+                    tmp.open("wb") as out,
+                ):
+                    require(response.url.startswith("https://"), "unexpected redirect")
+                    shutil.copyfileobj(response, out)
+                require(digest(tmp) == spec["sha256"], "unexpected server digest")
+                tmp.chmod(0o700)
+                tmp.replace(binary)
+        require(digest(binary) == spec["sha256"], "changed cached server")
+        prepared[name] = [str(binary.resolve()), *auto.COMMANDS[project][1]]
+    return prepared
+
+
+def engines(config, offline=False):
     specs = json.loads(config.read_bytes()) if config else None
-    cfg, missing = auto.config(specs)
+    prepared = (
+        provision(specs, config.resolve().parent / ".vector-bin", offline)
+        if specs
+        else specs
+    )
+    cfg, missing = auto.config(prepared)
     require(not set(missing) - {"memtier_benchmark"}, "missing server binary")
     result = cfg["engines"]
     require(result, "no installed services")
-    for engine in result.values():
+    for name, engine in result.items():
+        if specs and isinstance(specs[name], dict):
+            engine["project"] = specs[name]["preset"]
         project = engine["project"]
         if project == "garnet":
             engine["argv"].append("--enable-vector-set-preview")
@@ -409,8 +457,12 @@ def run(root, source, services, formal):
         require(not (root / "plan.json").exists(), "missing recovery key")
         checkpoint.write(key, attest.keys(root))
     private = key.read_bytes()
+    original = digest(source)
     inputs = dataset(source)
     plan = freeze(root, services, source, formal, inputs)
+    require(
+        original == plan["dataset"], "input changed during ground truth computation"
+    )
     signed(root, "plan", plan, private, formal)
     if (root / "COMPLETE.json").exists():
         signed(
@@ -538,6 +590,10 @@ def main():
                 "dataset or truth mismatch",
             )
         if args.export:
+            require(
+                args.data.is_file() and not args.offline,
+                "formal export requires original dataset",
+            )
             from vector_report import stage
 
             stage(args.root, args.export)
@@ -559,7 +615,16 @@ def main():
             ):
                 shutil.copyfileobj(response, tmp)
             Path(tmp.name).replace(args.data)
-        run(args.root.resolve(), args.data, engines(args.services), not args.offline)
+        run(
+            args.root.resolve(),
+            args.data,
+            engines(args.services, args.offline),
+            not args.offline,
+        )
+        if args.export:
+            from vector_report import stage
+
+            stage(args.root, args.export)
 
 
 if __name__ == "__main__":

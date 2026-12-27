@@ -1,7 +1,7 @@
 """Offline fixture. No database or public benchmark data."""
 
-import os
 import json
+import os
 import socketserver
 import sys
 import tempfile
@@ -119,6 +119,107 @@ class Checks(unittest.TestCase):
                 engine, [min(os.sched_getaffinity(0))], Path(d) / "crash", "vsim"
             )
             self.assertEqual(recovery["status"], "passed")
+
+    @unittest.skipUnless(sys.platform == "linux", "offline OpenSSL")
+    def test_signed_matrix(self):
+        import random
+
+        from suite import digest
+
+        def record(r=None):
+            order = list(range(128)) if r is None else list(range(128, 512))
+            if r is not None:
+                random.Random(2026 + r).shuffle(order)
+            n = len(order)
+            return dict(
+                query_order=order,
+                hits=[list(range(10))] * n,
+                latency_ns=[1000] * n,
+                elapsed_ns=1000000,
+                workers=[[0, 1000000, 500000]],
+                qps=n * 1000,
+                recall=1,
+                p50_us=1,
+                p95_us=1,
+                p99_us=1,
+                pss_kib=42,
+                client_busy=50,
+                limited=False,
+                server_cpu_ns=100000,
+                server_cores=0.1,
+            )
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            key = attest.keys(root)
+            plan = dict(
+                protocol="resp-vector-v1",
+                signer=digest(root / "signer.pem"),
+                expected=[list(range(10))] * 512,
+                count=12,
+                dim=4,
+                metric="cosine",
+                k=10,
+                rounds=12,
+                stability_seconds=300,
+                formal=False,
+                environment=dict(server=[0], client=[1]),
+                servers={"fixture": {}},
+                jobs={"1-fixture": ["fixture", 1]},
+                clients=[1],
+                order=["1-fixture"],
+            )
+            run.signed(root, "plan", plan, key, False)
+            probes = [record() for _ in report.CANDIDATES]
+            series = dict(
+                rounds=[record(r) for r in range(12)],
+                controls=[record(r) for r in report.CONTROLS],
+            )
+            results = {
+                "1-fixture": dict(
+                    status="ok",
+                    api="ft",
+                    build=dict(load_and_probe_ns=2, insert_ns=1, pss_kib=1),
+                    recovery=dict(status="passed"),
+                    probes=probes,
+                    selection=report.choose(probes),
+                    series={"0": {"1": series}},
+                    stability=dict(
+                        blocks=[dict(count=1, seconds=10, recall=1, p99_us=1)] * 30
+                    ),
+                )
+            }
+            run.checkpoint.write(root / "results.json", run.canonical(results))
+            run.signed(
+                root,
+                "COMPLETE",
+                dict(
+                    plan=digest(root / "plan.json"),
+                    results=digest(root / "results.json"),
+                    start=1,
+                    end=2,
+                ),
+                key,
+                False,
+            )
+            self.assertEqual(
+                report.verify(root, False)[0]["targets"], list(report.TARGETS)
+            )
+            with self.assertRaises(ValueError):
+                report.verify(root, True)
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                report.stage(root, root / "export")
+            self.assertFalse((root / "export").exists())
+            changed = record(1)
+            changed["qps"] += 1
+            with self.assertRaises(ValueError):
+                report.audit_window(changed, plan, 1, 1)
+            series["rounds"].pop()
+            with self.assertRaises(ValueError):
+                report.summary(series["rounds"], series["controls"])
+            (root / "results.json").write_bytes(b"{}")
+            with self.assertRaises(ValueError):
+                report.verify(root, False)
 
     def test_hdf5(self):
         try:

@@ -98,3 +98,34 @@ python3 -B pages.py ../gh-pages ../verified-site
 复核程序检查签名、两份 RFC 3161 时间戳和文件摘要，再逐窗口重算指标。在线测量向 FreeTSA 发送 SHA-256 摘要和时间戳协议元数据。缺少时间戳时不能发布。质量记录和配对统计检验独立于实测结果发布。
 
 [完整测试协议](PROTOCOL.zh-CN.md) · [正确性测试](correctness/README.md) · [嵌入式验收](acceptance/README.md)
+
+## 向量检索
+
+在独占的本地测试实例上执行，避免业务流量和其他索引干扰。工具通过 RESP2 创建随机前缀的测试数据，结束时清理自己的索引和键。默认探测 VSIM、FT 和 IDX，指定接口时使用下列命令。
+
+```sh
+python -m correctness.vector check check.json --api vsim
+python -m correctness.vector bench a.json --api vsim --count 1000 --dim 128 --queries 100 --k 10 --rounds 12 --recall 0.95
+python -m correctness.vector review a.json b.json
+```
+
+端口默认 6379，可用 `--port` 指定。每次生成新文件。主正确性套件也包含三个 vector.cosine-* 用例。使用已知答案验证方向、尺度、排序、维度错误、更新、删除与重新插入。对异步索引给出最多 5 秒的可见性等待。
+
+性能路径使用固定种子生成归一化 FP32 向量，以双精度穷举计算余弦近邻。逐键自查并预热后，单连接 P1 分轮打乱同一批查询。每轮记录查询顺序、返回 ID、耗时、Recall@K、QPS、P50/P95/P99。写入速率不包含建表和可见性检查。召回率每轮均须达标，低于目标的结果保留并标记 below_recall。复核会重新生成数据与答案，检查原始记录和指标的一致性。
+
+这是小规模合成检索基线。并非多客户端饱和吞吐测试。不同接口使用各自默认索引参数，VSIM 指定 NOQUANT。比较时固定服务端版本、资源预算和运行条件，每库事先选择一条接口，分别报告召回率和性能。复核不能证明机器等价或原始记录未被篡改。该独立性能命令未接入正式发布流程。
+
+## Linux 向量矩阵
+
+在独占的 Linux 机器上准备 Python 3.11+、venv、OpenSSL 3 和服务端。执行以下命令会启动真实测试。重复使用同一输出目录可续测。
+
+```sh
+bash run-vectors.sh ./run01
+python3 vector_run.py review ./run01 --export ../website/resp/vector
+```
+
+启动器在用户缓存中安装固定版本的 NumPy、h5py，默认发现 PATH 中已有服务端，下载 [ANN-Benchmarks GloVe 100 angular](https://github.com/erikbern/ann-benchmarks) 并冻结文件摘要。复核导出也需要这两个 Python 包和相同数据文件。可用 `--data` 指向带 angular 属性和 train/test 数组的本地 HDF5，或用 `--services` 指定 JSON 映射。值支持预设名、含 {port} 的参数数组，或含 preset、url、sha256 的独立可执行文件描述。后者使用 HTTPS 下载并核对摘要，不解包、不替换系统软件。自定义命令须在前台仅监听 127.0.0.1，使用独立工作目录。自行准备厂商模块或运行时。仅使用可信来源的命令和程序。
+
+按物理核拆分客户端与服务端，1、4、8、16 和可用上限去重。并发 1、4、16 受客户端核心数限制。按 FT、VSIM、IDX 顺序选择首个支持的接口。精确计算 512 条 FP32 查询的余弦近邻。前 128 条校准默认参数及 EF 16、64、256，按达标的最低 P99 选择。余下 384 条以每轮固定顺序查询，12 轮及第 3、9 轮 A/A。报告展示实际测得的参数点，95% 区间来自轮次中位数的 2,000 次 bootstrap 重采样，不能代表跨机器差异。客户端峰值繁忙度超过 95% 时保留结果，不推断极限。建索引指标包含逐条写入和抽样可见性等待，内存为采样 PSS。最高档另测 300 秒单连接稳定性及支持 always 配置时的独立进程恢复。完整性检查见正确性套件 storage.vector-*，everysec 要求同步屏障。
+
+仅发送计划和完成清单的摘要到 FreeTSA。断点逐窗口验签，恢复时重新装载索引，保留已签窗口。输出目录含私钥和诊断信息，禁止直接上传。只有正式复核导出的白名单文件可放入 Pages 数据目录。`--offline` 仅限本地验证，不可发布。可通过已安装依赖的 Python 直接运行 vector_run.py run 避免启动器联网。

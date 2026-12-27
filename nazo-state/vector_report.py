@@ -50,6 +50,8 @@ def summary(rounds, aa):
         )
     out["client_busy"] = max(r["client_busy"] for r in rounds)
     out["targets"] = [t for t in TARGETS if min(r["recall"] for r in rounds) >= t]
+    out["server_cores"] = st.median(r["server_cores"] for r in rounds)
+    out["pss_mib"] = st.median(r["pss_kib"] for r in rounds) / 1024
     return out
 
 
@@ -141,9 +143,43 @@ def verify(root, formal=True):
         and p["stability_seconds"] == 300,
         "wrong protocol",
     )
+    import increments
+
+    env = p["environment"]
+    maximum = len(env["server"])
+    require(
+        maximum > 0
+        and len(env["client"]) >= maximum
+        and not set(env["server"]) & set(env["client"]),
+        "invalid CPU pools",
+    )
+    require(
+        p["clients"]
+        == sorted({1, min(4, len(env["client"])), min(16, len(env["client"]))}),
+        "changed concurrency",
+    )
+    require(
+        p["jobs"]
+        == {
+            f"{n}-{name}": [name, n]
+            for name in p["servers"]
+            for n in increments.tiers(maximum)
+        },
+        "changed tier coverage",
+    )
+    require(
+        len(p["order"]) == len(p["jobs"]) and set(p["order"]) == set(p["jobs"]),
+        "invalid job order",
+    )
     results = json.loads((root / "results.json").read_bytes())
     require(set(results) == set(p["jobs"]), "missing jobs")
     rows = []
+    for name in p["servers"]:
+        require(
+            len({results[j].get("api") for j in p["jobs"] if p["jobs"][j][0] == name})
+            == 1,
+            "API changed between tiers",
+        )
     for job, item in results.items():
         if item["status"] != "ok":
             require(item["status"] == "unsupported", "failed campaign")
@@ -313,13 +349,14 @@ def render(src, out):
                 body += (
                     '</svg><div class="wrap"><table><thead><tr><th>'
                     + bi("服务", "Service")
-                    + "</th><th>EF</th><th>Recall@10</th><th>QPS · 95% CI</th><th>P50 / P95 / P99 µs</th><th>A/A QPS / P99 %</th><th>"
+                    + "</th><th>EF</th><th>Recall@10</th><th>≥ Recall</th><th>CPU / PSS MiB</th><th>QPS · 95% CI</th><th>P50 / P95 / P99 µs</th><th>A/A QPS / P99 %</th><th>"
                     + bi("客户端繁忙度", "Client busy")
                     + "</th></tr></thead><tbody>"
                 )
                 for r in group:
                     q, a, b = r["qps"]
-                    body += f"<tr><th>{escape(r['job'])}</th><td>{r['ef'] or 'default'}</td><td>{r['recall'][0]:.3%}</td><td>{q:,.0f} [{a:,.0f}, {b:,.0f}]</td><td>{r['p50_us'][0]:,.1f} / {r['p95_us'][0]:,.1f} / {r['p99_us'][0]:,.1f}</td><td>{r['aa_qps']:.2f} / {r['aa_p99_us']:.2f}</td><td>{r['client_busy']:.1f}%</td></tr>"
+                    target = f"{max(r['targets']):.0%}" if r["targets"] else "—"
+                    body += f"<tr><th>{escape(r['job'])}</th><td>{r['ef'] or 'default'}</td><td>{r['recall'][0]:.3%}</td><td>{target}</td><td>{r['server_cores']:.2f} / {r['pss_mib']:.1f}</td><td>{q:,.0f} [{a:,.0f}, {b:,.0f}]</td><td>{r['p50_us'][0]:,.1f} / {r['p95_us'][0]:,.1f} / {r['p99_us'][0]:,.1f}</td><td>{r['aa_qps']:.2f} / {r['aa_p99_us']:.2f}</td><td>{r['client_busy']:.1f}%</td></tr>"
                 body += "</tbody></table></div></details>"
         body += (
             "<h3>"
