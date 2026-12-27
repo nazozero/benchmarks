@@ -15,6 +15,24 @@ TARGETS = (0.90, 0.95, 0.99)
 CANDIDATES = (None, 16, 64, 256)
 ROUNDS = 12
 CONTROLS = (2, 8)
+RESULT = "results.jsonl.gz"
+LEGACY = "results.json.gz"
+
+
+def records(root):
+    """Limit evidence decoding to one server/tier at a time."""
+    if (root / RESULT).is_file():
+        require(not (root / LEGACY).exists(), "ambiguous vector evidence")
+        with gzip.open(root / RESULT, "rb") as stream:
+            for line in stream:
+                job, item = json.loads(line)
+                yield job, item
+    else:
+        yield from json.loads(gzip.decompress((root / LEGACY).read_bytes())).items()
+
+
+def files(root):
+    return (*FILES, RESULT if (root / RESULT).is_file() else LEGACY)
 
 
 def choose(probes):
@@ -131,16 +149,28 @@ def verify(root, formal=True):
         attest.verify_local(f)
     p = json.loads(plan.read_bytes())
     m = json.loads(complete.read_bytes())
+    current = p["protocol"] == "resp-vector-v3"
+    if current:
+        loader = p["loader"]
+        require(
+            loader["pipeline"] == 64
+            and all(
+                re.fullmatch(r"[0-9a-f]{64}", loader[name])
+                for name in ("source", "binary")
+            ),
+            "invalid loader contract",
+        )
+    require(current == (root / RESULT).is_file(), "unexpected evidence format")
     require(
         type(p["count"]) is int
         and p["count"] >= 10
         and type(p["dim"]) is int
         and p["dim"] > 0
         and re.fullmatch(r"[0-9a-f]{64}", p["dataset"])
-        and p["protocol"] == "resp-vector-v2"
+        and (current or p["protocol"] == "resp-vector-v2")
         and p["signer"] == digest(root / "signer.pem")
         and m["plan"] == digest(plan)
-        and m["results"] == digest(root / "results.json.gz"),
+        and m["results"] == digest(root / (RESULT if current else LEGACY)),
         "changed vector evidence",
     )
     if formal:
@@ -215,16 +245,13 @@ def verify(root, formal=True):
         len(p["order"]) == len(p["jobs"]) and set(p["order"]) == set(p["jobs"]),
         "invalid job order",
     )
-    results = json.loads(gzip.decompress((root / "results.json.gz").read_bytes()))
-    require(set(results) == set(p["jobs"]), "missing jobs")
-    rows = []
-    for name in p["servers"]:
-        require(
-            len({results[j].get("api") for j in p["jobs"] if p["jobs"][j][0] == name})
-            == 1,
-            "API changed between tiers",
-        )
-    for job, item in results.items():
+    rows, seen, apis = [], [], {}
+    for job, item in records(root):
+        require(job in p["jobs"] and job not in seen, "unexpected or duplicate job")
+        seen.append(job)
+        name = p["jobs"][job][0]
+        api = item.get("api") if item["status"] == "ok" else None
+        require(apis.setdefault(name, api) == api, "API changed between tiers")
         if item["status"] != "ok":
             require(item["status"] == "unsupported", "failed campaign")
             continue
@@ -245,11 +272,28 @@ def verify(root, formal=True):
             ),
             "invalid rebuild schedule",
         )
-        for i, probe in enumerate(item["probes"]):
-            if probe.get("unsupported"):
-                require(i > 0 and probe["recall"] == -1, "invalid probe")
-            else:
-                audit_window(probe, p, 1)
+        if current:
+            require(
+                len(item["extra_probes"]) == 2
+                and all(
+                    b["acknowledged"] == p["count"]
+                    and b["sampled_peak_pss_kib"] >= b["pss_kib"] > 0
+                    for b in item["builds"]
+                ),
+                "incomplete build evidence",
+            )
+        for probes in (item["probes"], *item.get("extra_probes", [])):
+            require(len(probes) == len(CANDIDATES), "incomplete EF calibration")
+            for i, probe in enumerate(probes):
+                require(
+                    bool(probe.get("unsupported"))
+                    == bool(item["probes"][i].get("unsupported")),
+                    "EF support changed between builds",
+                )
+                if probe.get("unsupported"):
+                    require(i > 0 and probe["recall"] == -1, "invalid probe")
+                else:
+                    audit_window(probe, p, 1)
         require(
             item["api"] in ("vsim", "idx", "ft")
             and item["build"]["load_and_probe_ns"] >= item["build"]["insert_ns"] > 0
@@ -306,6 +350,9 @@ def verify(root, formal=True):
                         **summary(s["rounds"], s["controls"]),
                     )
                 )
+    require(set(seen) == set(p["jobs"]), "missing jobs")
+    if current:
+        require(seen == p["order"], "wrong execution order")
     require(rows, "no measurements")
     # Compare only like-for-like concurrency steps for the same build series.
     previous = {}
@@ -322,7 +369,6 @@ FILES = (
     "plan.sig",
     "plan.tsr",
     "signer.pem",
-    "results.json.gz",
     "COMPLETE.json",
     "COMPLETE.sig",
     "COMPLETE.tsr",
@@ -342,7 +388,7 @@ def stage(src, dst):
     with TemporaryDirectory(dir=dst.parent) as temp:
         tmp = Path(temp) / "vector"
         tmp.mkdir()
-        for name in FILES:
+        for name in files(src):
             require(not (src / name).is_symlink(), "unexpected link")
             shutil.copyfile(src / name, tmp / name)
         rows = verify(tmp)
@@ -369,6 +415,7 @@ def render(src, out):
         )
         + "</p>"
     )
+    pipelined = True
     if not (src / "vector").exists():
         body += (
             '<article class="seal"><h3>'
@@ -384,7 +431,7 @@ def render(src, out):
         dst = out / "vector"
         rows = stage(src / "vector", dst)
         plan = json.loads((dst / "plan.json").read_bytes())
-        results = json.loads(gzip.decompress((dst / "results.json.gz").read_bytes()))
+        pipelined = plan["protocol"] == "resp-vector-v3"
         body += f"<p>{plan['count']:,} × {plan['dim']} · FP32 · Cosine · SHA-256</p><code>{plan['dataset']}</code>"
         for cores in sorted({v[1] for v in plan["jobs"].values()}):
             for clients in plan["clients"]:
@@ -450,13 +497,16 @@ def render(src, out):
             + bi("索引、持续查询与恢复", "Index, sustained queries and recovery")
             + "</h3>"
         )
-        for name, item in results.items():
+        for name, item in records(dst):
             body += "<p>" + escape(name) + " · "
             if item["status"] == "unsupported":
                 body += bi("不支持", "Unsupported")
             else:
-                build = item["build"]
-                body += f"{escape(item['api'])} · {build['load_and_probe_ns'] / 1e9:.2f} s · PSS {build['pss_kib'] / 1024:.1f} MiB · peak {build['sampled_peak_pss_kib'] / 1024:.1f} MiB"
+                builds = item["builds"]
+                seconds = st.median(b["load_and_probe_ns"] for b in builds) / 1e9
+                pss = st.median(b["pss_kib"] for b in builds) / 1024
+                peak = max(b["sampled_peak_pss_kib"] for b in builds) / 1024
+                body += f"{escape(item['api'])} · {seconds:.2f} s · PSS {pss:.1f} MiB · peak {peak:.1f} MiB"
                 if "stability" in item:
                     blocks = item["stability"]["blocks"]
                     body += (
@@ -468,7 +518,7 @@ def render(src, out):
             "<details><summary>"
             + bi("签名与时间戳证据", "Signed evidence")
             + "</summary>"
-            + "".join(f'<a download href="vector/{f}">{f}</a> ' for f in FILES)
+            + "".join(f'<a download href="vector/{f}">{f}</a> ' for f in files(dst))
             + "</details>"
         )
     body += (
@@ -476,16 +526,25 @@ def render(src, out):
         + bi("如何测量", "Method")
         + "</h3><p>"
         + bi(
-            "使用 FP32 向量及余弦相似度，以穷举结果为参照。128 条校准查询与 384 条评测查询互不重叠。分别为 90%、95%、99% 召回率目标选择参数，重复参数只测一次。",
-            "FP32 cosine with exhaustive ground truth. The 128 calibration queries and 384 evaluation queries are disjoint. Select operating points for 90%, 95% and 99% recall and measure duplicate settings only once.",
+            "使用 FP32 向量及余弦相似度，以穷举结果为参照。128 条校准查询与 384 条评测查询互不重叠。默认值与 EF 16、64、256 中所有支持的设置都要测量。只有 12 轮召回率都达到相应阈值，结果才进入对应的 90%、95% 或 99% 视图。",
+            "FP32 cosine with exhaustive ground truth. The 128 calibration queries and 384 evaluation queries are disjoint. Measure the default and every supported EF setting (16, 64, 256). Each 90%, 95% or 99% view requires that recall threshold in all 12 rounds.",
         )
         + "</p>"
     )
+    if pipelined:
+        body += (
+            "<p>"
+            + bi(
+                "仅写入使用流水线。单连接按原顺序每批最多写入 64 条，逐条核对新增回复。查询时每条连接只允许一个在途请求。第 3、9 轮以相同顺序做 A/A 复测，复测不计入 12 轮统计。",
+                "Only inserts use a pipeline. One connection sends up to 64 records in dataset order and checks every insertion reply. Each query connection has one outstanding request. A/A repeats follow rounds 3 and 9 in the same order and stay outside the 12-round summary.",
+            )
+            + "</p>"
+        )
     body += (
         "<p>"
         + bi(
-            "建索引耗时包含写入与抽样可见性检查。最高核数档另测 5 分钟持续查询。恢复试验模拟进程终止，不模拟断电。",
-            "Index time includes insertion and sampled visibility checks. Five-minute sustained queries run at the largest CPU tier. Recovery tests process termination, not power loss.",
+            "建索引耗时取三次中位数，包含写入、索引总量核对和抽样可见性检查。最高核数档另测 5 分钟持续查询。恢复试验模拟进程终止，不模拟断电。",
+            "Median build time across three runs includes insertion, index cardinality checks and sampled visibility checks. Five-minute sustained queries run at the largest CPU tier. Recovery tests process termination, not power loss.",
         )
         + "</p></section>"
     )

@@ -59,6 +59,184 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 class Checks(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "Rust loopback fixture")
+    def test_loader(self):
+        import threading
+        from types import SimpleNamespace
+        import numpy as np
+
+        class Sink(socketserver.StreamRequestHandler):
+            def handle(self):
+                while True:
+                    try:
+                        msg = wire.read(self.rfile)
+                        if not msg:
+                            return
+                        if msg == [b"PING"]:
+                            self.wfile.write(b"+PONG\r\n")
+                            return
+                        seen.append(msg)
+                        if len(seen) == 33:
+                            if bad is None:
+                                return
+                            self.wfile.write(bad)
+                        else:
+                            self.wfile.write(b":1\r\n")
+                    except (EOFError, ConnectionError, ValueError):
+                        return
+
+        with (
+            tempfile.TemporaryDirectory() as d,
+            socketserver.ThreadingTCPServer(("127.0.0.1", 0), Sink) as srv,
+        ):
+            root = Path(d)
+            run.build_loader(root)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(srv.shutdown)
+            for api in ("ft", "idx", "vsim", "xvsim"):
+                extended = api == "xvsim"
+                for bad in (b":1\r\n", b":0\r\n", None, b":1\r\n:1\r\n"):
+                    seen = []
+                    idx = SimpleNamespace(
+                        name="vb",
+                        prefix="vb:",
+                        api="vsim" if extended else api,
+                        keys={},
+                        values=None,
+                        metric=("XDISTANCE_METRIC", "COSINE") if extended else (),
+                    )
+                    n = 4097 if api == "ft" and bad == b":1\r\n" else 65
+                    a = np.arange(n * 4, dtype="<f4").reshape(n, 4)
+                    args = (
+                        root / "vector-load",
+                        idx,
+                        srv.server_address[1],
+                        a,
+                        SimpleNamespace(pid=os.getpid()),
+                    )
+                    if bad != b":1\r\n":
+                        with self.assertRaises((ValueError, BrokenPipeError)):
+                            run.ingest(*args)
+                        continue
+                    run.ingest(*args)
+                    self.assertEqual(len(seen), n)
+                    for i, row in enumerate(a):
+                        key = f"vb:{i}".encode()
+                        self.assertEqual(idx.keys[key], i)
+                        expected = [b"HSET", key, b"v", vector.blob(row)]
+                        if idx.api == "vsim":
+                            expected = [
+                                b"VADD",
+                                b"vb",
+                                b"FP32",
+                                vector.blob(row),
+                                key,
+                                b"NOQUANT",
+                                *(x.encode() for x in idx.metric),
+                            ]
+                        self.assertEqual(seen[i], expected)
+
+    def test_strict_block_validation(self):
+        a = [(1, 0), (0, 1), (0, -1), (0, 0), (float("nan"), 0)]
+        q = [(1, 0)]
+        for bad in ([1, 0], [0, 0], [0, -1], [0, True], [0, 5], [0, 3], [0, 4], [0]):
+            with self.assertRaises(ValueError):
+                run.validate_neighbors(a, q, [[0, 1]], [0], [bad], {})
+        self.assertEqual(
+            run.validate_neighbors(a, q, [[0, 1]], [0], [[0, 2]], {"0": [1, [1, 2]]}), 1
+        )
+        docs = list(vector.corpus(44, 78, 16))
+        qs = docs[:13]
+        expected = vector.truth(docs, qs, 10)
+        order = list(range(13)) * 42
+        hits = [expected[i] for i in order]
+        self.assertEqual(
+            run.validate_neighbors(docs, qs, expected, order, hits, {}),
+            vector.assess(docs, [qs[i] for i in order], hits, hits),
+        )
+        hits[-1] = hits[-1][::-1]
+        with self.assertRaisesRegex(ValueError, "cosine order"):
+            run.validate_neighbors(docs, qs, expected, order, hits, {})
+
+    def test_build_rotation(self):
+        import io
+        from contextlib import nullcontext
+        from unittest.mock import patch, MagicMock
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            loader = root / "vector-load"
+            loader.write_bytes(b"stub")
+            inputs = (np.ones((12, 4)), np.ones((512, 4)), [[*range(10)]] * 512, {})
+            plan = dict(
+                order=["1-mock"],
+                jobs={"1-mock": ["mock", 1]},
+                environment={"server": [0]},
+                servers={"mock": {"binary": run.digest(loader)}},
+                clients=[1, 2],
+                repeats=8,
+                loader={"binary": run.digest(loader)},
+            )
+            idx = MagicMock()
+            idx.query.return_value = ["VSIM"]
+
+            def window(pool, clients, index, candidate, order, *args):
+                return dict(recall=1, p99_us=1, order=order)
+
+            errors = {}
+            out = io.BytesIO()
+            with (
+                patch.object(
+                    run, "service", side_effect=lambda *a: nullcontext((MagicMock(), 1))
+                ) as services,
+                patch.object(run.v, "Client"),
+                patch.object(run.v, "check"),
+                patch.object(run.v, "boundary"),
+                patch.object(run.v, "Index", return_value=idx),
+                patch.object(run, "ingest", return_value=(1, 23)) as loads,
+                patch.object(run, "ready_index") as ready,
+                patch.object(run.measure, "memory", return_value={"Pss": 24}),
+                patch.object(
+                    run, "pool_for", side_effect=lambda *a: nullcontext(None)
+                ) as pools,
+                patch.object(run, "window", side_effect=window),
+                patch.object(run, "stability") as stability,
+                patch.object(run, "recovery") as recovery,
+            ):
+                stability.return_value = recovery.return_value = {}
+                run.collect(
+                    root,
+                    {"mock": {"argv": [loader], "module_hashes": {}}},
+                    inputs,
+                    plan,
+                    lambda key, fn: fn(),
+                    out,
+                    errors,
+                )
+            self.assertFalse(errors)
+            self.assertEqual(
+                (
+                    loads.call_count,
+                    ready.call_count,
+                    services.call_count,
+                    pools.call_count,
+                ),
+                (3, 3, 3, 9),
+            )
+            self.assertEqual((stability.call_count, recovery.call_count), (1, 1))
+            job, record = json.loads(out.getvalue())
+            self.assertEqual(job, "1-mock")
+            self.assertEqual(len(record["extra_probes"]), 2)
+            self.assertEqual([b["epoch"] for b in record["builds"]], [0, 1, 2])
+            self.assertEqual(set(record["series"]), {"0", "1", "2", "3"})
+            for series in record["series"].values():
+                for clients in ("1", "2"):
+                    rows = series[clients]["rounds"]
+                    self.assertEqual(len(rows), 12)
+                    self.assertTrue(all(len(r["order"]) == 3072 for r in rows))
+                    self.assertEqual(series[clients]["controls"], [rows[2], rows[8]])
+
     def test_tie_credit(self):
         self.assertEqual(report.credit([1, 2], [1, 3], [1, [2, 3]]), 2)
         self.assertEqual(report.credit([1, 2], [2, 3], [1, [2, 3]]), 1)
@@ -128,12 +306,14 @@ class Checks(unittest.TestCase):
                     queries = docs[:4]
                     expected = vector.truth(docs, queries, 3)
                     commands = [idx.query(q, 3, 16) for q in queries]
-                    with run.pool_for(port, 2) as pool:
+                    with run.pool_for(
+                        port, 2, {0: [wire.pack(c) for c in commands]}
+                    ) as pool:
                         result = run.window(
                             pool,
                             2,
                             idx,
-                            commands,
+                            0,
                             list(range(4)),
                             docs,
                             queries,
@@ -156,7 +336,11 @@ class Checks(unittest.TestCase):
             self.assertEqual(recovery["status"], "passed")
 
     @unittest.skipUnless(sys.platform == "linux", "offline OpenSSL")
-    def test_signed_matrix(self):
+    def test_legacy_matrix(self):
+        self.test_signed_matrix(legacy=True)
+
+    @unittest.skipUnless(sys.platform == "linux", "offline OpenSSL")
+    def test_signed_matrix(self, legacy=False):
         import random
 
         from suite import digest
@@ -208,6 +392,11 @@ class Checks(unittest.TestCase):
                 clients=[1],
                 order=["1-fixture"],
             )
+            if not legacy:
+                plan.update(
+                    protocol="resp-vector-v3",
+                    loader=dict(source="b" * 64, binary="c" * 64, pipeline=64),
+                )
             run.signed(root, "plan", plan, key, False)
             probes = [record()] + [dict(unsupported=True, recall=-1)] * 3
             series = dict(
@@ -238,16 +427,23 @@ class Checks(unittest.TestCase):
                 )
             }
             item = results["1-fixture"]
+            if not legacy:
+                item["extra_probes"] = [probes, probes]
+                item["build"]["acknowledged"] = plan["count"]
             item["builds"] = [dict(item["build"], epoch=i) for i in range(3)]
-            run.checkpoint.write(
-                root / "results.json.gz", gzip.compress(run.canonical(results), mtime=0)
+            filename = report.LEGACY if legacy else report.RESULT
+            payload = (
+                run.canonical(results)
+                if legacy
+                else run.canonical(["1-fixture", item]) + b"\n"
             )
+            run.checkpoint.write(root / filename, gzip.compress(payload, mtime=0))
             run.signed(
                 root,
                 "COMPLETE",
                 dict(
                     plan=digest(root / "plan.json"),
-                    results=digest(root / "results.json.gz"),
+                    results=digest(root / filename),
                     start=1,
                     end=2,
                 ),
@@ -272,7 +468,7 @@ class Checks(unittest.TestCase):
 
             def stub_stage(_, folder):
                 folder.mkdir()
-                for f in ("plan.json", "results.json.gz"):
+                for f in ("plan.json", filename):
                     shutil.copyfile(root / f, folder / f)
                 return report.verify(root, False)
 
@@ -280,6 +476,24 @@ class Checks(unittest.TestCase):
             with patch.object(report, "stage", stub_stage):
                 report.render(src, dst)
             self.assertIn("Recall@10", (dst / "vectors.html").read_text())
+            if not legacy:
+                with patch.object(
+                    report, "records", return_value=[("1-fixture", item)]
+                ):
+                    item["builds"][1]["acknowledged"] -= 1
+                    with self.assertRaisesRegex(
+                        ValueError, "incomplete build evidence"
+                    ):
+                        report.verify(root, False)
+                    item["builds"][1]["acknowledged"] += 1
+                    item["extra_probes"].pop()
+                    with self.assertRaisesRegex(
+                        ValueError, "incomplete build evidence"
+                    ):
+                        report.verify(root, False)
+                with patch.object(report, "records", return_value=[]):
+                    with self.assertRaisesRegex(ValueError, "missing jobs"):
+                        report.verify(root, False)
             changed = record(1)
             changed["qps"] += 1
             with self.assertRaises(ValueError):
@@ -287,7 +501,7 @@ class Checks(unittest.TestCase):
             series["rounds"].pop()
             with self.assertRaises(ValueError):
                 report.summary(series["rounds"], series["controls"])
-            (root / "results.json.gz").write_bytes(b"{}")
+            (root / filename).write_bytes(b"{}")
             with self.assertRaises(ValueError):
                 report.verify(root, False)
 
