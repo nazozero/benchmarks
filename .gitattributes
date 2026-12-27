@@ -3,3 +3,4 @@ resp/public/** -text
 resp/measurements/** -text
 resp/vector/** -text
 correctness/supplement/** -text
+resp/retest/** -text
