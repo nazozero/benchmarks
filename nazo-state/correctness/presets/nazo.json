@@ -68,5 +68,19 @@
     ],
     "test_sync_fence": true,
     "exact_repair": true
+  },
+  "tls": {
+    "args": [
+      "127.0.0.1:{port}",
+      "128",
+      "--tls-cert-file",
+      "{cert}",
+      "--tls-key-file",
+      "{key}",
+      "--tls-ca-cert-file",
+      "{cert}",
+      "--tls-auth-clients",
+      "no"
+    ]
   }
 }

@@ -14,6 +14,15 @@ class Exact:
     def __call__(self, cmd, *a):
         if cmd in ("FT.CREATE", "IDX.CREATE", "IDX.DROP", "FT.DROPINDEX"):
             return b"OK"
+        if cmd == "COMMAND":
+            return [None]
+        if cmd == "PING":
+            return b"PONG"
+        if cmd == "VCARD":
+            return len(self.docs)
+        if cmd in ("VEMB", "HGET"):
+            v = self.docs.get(a[1 if cmd=="VEMB" else 0])
+            return struct.pack(f"<{len(v)}f", *v) if v and cmd=="HGET" else v
         if cmd == "DEL":
             for key in a:
                 self.docs.pop(key, None)
@@ -48,6 +57,23 @@ class Exact:
 
 
 class VectorTests(unittest.TestCase):
+    def test_wrong_distance_and_invisible_corruption(self):
+        class Wrong(Exact):
+            def __call__(self, cmd, *args):
+                response = super().__call__(cmd, *args)
+                if cmd == "IDX.QUERY":
+                    return [[key, 0] for key, score in response]
+                return response
+
+        with self.assertRaisesRegex(AssertionError, "cosine distance"):
+            check(Wrong(), "idx")
+        db = Exact()
+        idx = Index(db, "ft", 4, audit=True)
+        idx.put(1, (7,1,0,0))
+        db.docs[next(iter(db.docs))] = (7,1,.5,0)
+        with self.assertRaises(AssertionError):
+            idx.contents()
+
     def test_interfaces(self):
         args = SimpleNamespace(
             count=12, dim=4, k=3, seed=1, queries=6, rounds=2, recall=0.99

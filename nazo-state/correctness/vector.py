@@ -51,11 +51,21 @@ def truth(data, queries, k):
 
 
 class Index:
-    def __init__(self, client, api, dim):
+    def __init__(self, client, api, dim, *, audit=False):
+        self.values = {} if audit else None
         self.c, self.api = client, api
         self.name = "vb" + secrets.token_hex(10)
         self.prefix = self.name + ":"
         self.keys = {}
+        self.metric = ()
+        if api=="vsim":
+            try:
+                description=client("COMMAND","INFO","XVCREATE")
+            except ReplyError:
+                description=None
+            if isinstance(description,list) and description and description[0]:
+                # Extended Vector Sets default to L2. Request cosine on every write.
+                self.metric=("XDISTANCE_METRIC","COSINE")
         if api == "ft":
             eq(
                 client(
@@ -104,10 +114,12 @@ class Index:
         old = key in self.keys
         self.keys[key] = i
         if self.api == "vsim":
-            result = self.c("VADD", self.name, "FP32", blob(v), key, "NOQUANT")
+            result = self.c("VADD", self.name, "FP32", blob(v), key, "NOQUANT", *self.metric)
         else:
             result = self.c("HSET", key, "v", blob(v))
         eq(result, int(not old))
+        if self.values is not None:
+            self.values[i] = tuple(v)
 
     def remove(self, i):
         key = (self.prefix + str(i)).encode()
@@ -118,6 +130,27 @@ class Index:
             1,
         )
         del self.keys[key]
+        if self.values is not None:
+            del self.values[i]
+
+    def contents(self, deleted=()):
+        """Read back the source independently of the KNN ranking."""
+        if self.api == "vsim":
+            eq(self.c("VCARD", self.name), len(self.values))
+        for i in [*self.values, *deleted]:
+            key = (self.prefix + str(i)).encode()
+            if self.api == "vsim":
+                actual = self.c("VEMB", self.name, key)
+                if i in deleted:
+                    eq(actual, [] if self.metric else None)
+                else:
+                    # Vector sets may return normalized values.
+                    got = unit(tuple(map(float, actual)))
+                    for a,b in zip(got, unit(self.values[i]), strict=True):
+                        if not math.isclose(a,b,abs_tol=1e-5):
+                            raise AssertionError(f"wrong vector component at {i}")
+            else:
+                eq(self.c("HGET", key, "v"), None if i in deleted else blob(self.values[i]))
 
     def query(self, v, k, ef=None):
         extra = ("EF", ef) if ef else ()
@@ -146,7 +179,7 @@ class Index:
             2,
         )
 
-    def decode(self, reply, k):
+    def decode(self, reply, k, query=None):
         if not isinstance(reply, list):
             raise TypeError("invalid KNN response")
         if self.api == "ft":
@@ -164,6 +197,13 @@ class Index:
                 distances
             ):
                 raise ValueError("invalid or unsorted distances")
+            if self.values is not None and query is not None:
+                for (key, _), d in zip(pairs, distances, strict=True):
+                    doc = self.values[self.keys[key]]
+                    want = 1 - math.fsum(a*b for a,b in zip(unit(query),unit(doc),strict=True))
+                    # IDX.QUERY serializes cosine distances with four decimals.
+                    if not math.isclose(d,want,abs_tol=5.1e-5):
+                        raise AssertionError(f"cosine distance {d} != {want}")
             reply = [key for key, distance in pairs]
         if (
             len(reply) != k
@@ -174,14 +214,20 @@ class Index:
         return [self.keys[x] for x in reply]
 
     def expect(self, v, expected):
-        eq(self.decode(self.c(*self.query(v, len(expected))), len(expected)), expected)
+        eq(self.decode(self.c(*self.query(v, len(expected))), len(expected), v), expected)
 
     def wait(self, v, expected):
         end = time.monotonic() + 5
         while True:
-            response = self.c(*self.query(v, len(expected)))
             try:
-                if self.decode(response, len(expected)) == expected:
+                response = self.c(*self.query(v, len(expected)))
+            except ReplyError as error:
+                if not str(error).startswith("INDEXBUILDING ") or time.monotonic() >= end:
+                    raise
+                time.sleep(0.025)
+                continue
+            try:
+                if self.decode(response, len(expected), v) == expected:
                     return
             except ValueError:
                 pass
@@ -201,9 +247,19 @@ class Index:
                 self.c("DEL", *keys[i : i + 128])
 
 
+def recovered(idx):
+    idx.contents([3])
+    idx.wait((1, 0, 0, 0), [1, 2, 4, 5, 6, 7, 0])
+    idx.expect((-1, 0, 0, 0), [0])
+    idx.expect((5, 3, 0, 0), [2, 4, 1, 5, 6, 7, 0])
+    idx.put(3, (1, 0, 0, 0))
+    idx.wait((1, 0, 0, 0), [3])
+    idx.contents()
+
+
 def boundary(client, api):
     """Exercise cardinality edges, ties and repeated mutations without restarting."""
-    with closing(Index(client, api, 4)) as index:
+    with closing(Index(client, api, 4, audit=True)) as index:
         q = (1, 0, 0, 0)
         index.put(0, q)
         index.wait(q, [0])
@@ -213,7 +269,7 @@ def boundary(client, api):
             while True:
                 reply = client(*index.query(q, 2))
                 try:
-                    eq(sorted(index.decode(reply, 2)), [0, 1])
+                    eq(sorted(index.decode(reply, 2, q)), [0, 1])
                     break
                 except ValueError:
                     if time.monotonic() >= deadline:
@@ -224,13 +280,16 @@ def boundary(client, api):
             index.remove(1)
             index.wait(q, [0])
             eq(client("PING"), b"PONG")
+        index.contents([1])
         index.put(2, (0, 1, 0, 0))
         index.wait(q, [0, 2])
+        # K can exceed the population. Never pad, duplicate or return a deleted id.
+        eq(index.decode(client(*index.query(q, 3)), 2, q), [0, 2])
         for dim in (1, 3, 5, 8):
             try:
                 client(*index.query((1,) * dim, 1))
             except ReplyError as e:
-                if not any(
+                if not (api == "idx" and ": bad arguments" in str(e)) and not any(
                     x in str(e).lower()
                     for x in ("dim", "size", "length", "vector", "float", "blob")
                 ):
@@ -241,7 +300,7 @@ def boundary(client, api):
 
 
 def check(client, api):
-    with closing(Index(client, api, 4)) as index:
+    with closing(Index(client, api, 4, audit=True)) as index:
         for i, v in enumerate(
             [(1, 0, 0, 0), (3, 4, 0, 0), (0, 1, 0, 0), (-1, 0, 0, 0)]
         ):
@@ -255,7 +314,7 @@ def check(client, api):
         try:
             client(*index.query((1, 0, 0), 1))
         except ReplyError as exc:
-            if not any(
+            if not (api == "idx" and ": bad arguments" in str(exc)) and not any(
                 x in str(exc).lower()
                 for x in ("dim", "size", "length", "vector", "float", "blob")
             ):
@@ -270,6 +329,7 @@ def check(client, api):
         index.put(1, (5, 1, 0, 0))
         index.wait(q, [1, 2, 0, 3])
         index.expect((0, 1, 0, 0), [2, 0, 1])
+        index.contents()
 
 
 def assess(data, queries, expected, hits):

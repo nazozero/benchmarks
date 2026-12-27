@@ -78,7 +78,7 @@ class Node:
                     stdout=f,
                     stderr=f,
                     start_new_session=True,
-                    env={"PATH": os.defpath, "HOME": str(self.work), "LC_ALL": "C", **(env or {})},
+                    env={**({"DOTNET_ROOT": os.environ["DOTNET_ROOT"]} if "DOTNET_ROOT" in os.environ else {}), "PATH": os.defpath, "HOME": str(self.work), "LC_ALL": "C", **(env or {})},
                 )
 
             def ready():
@@ -159,6 +159,9 @@ class Lab:
             if not any("127.0.0.1" in x for x in [*args, role.get("config", "")]):
                 raise ValueError("topology requires explicit loopback binding")
         if n.mode in ("always", "everysec", "no"):
+            if spec["storage"]["modes"][n.mode] == ["--config", "kevy.toml"]:
+                from fleet import configure
+                configure(n.work, {"project": "kevy", "persistence": n.mode})
             args.extend(s.format_map(values) for s in spec["storage"]["modes"][n.mode])
         if n.mode == "config" and self.nazo:
             cfg = n.work / "server.conf"

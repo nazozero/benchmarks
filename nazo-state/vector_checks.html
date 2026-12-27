@@ -1,12 +1,12 @@
 <section data-page="vectors">
 <h2 data-en="Vector correctness">向量检索正确性</h2>
-<p data-en="These checks extend the protocol. Historical measurements do not cover the new cases.">以下为新增测试方法。历史测量未覆盖这些用例。</p>
+<p data-en="Three interfaces are checked separately. Everysec recovery requires a verified synchronization barrier.">三类接口独立验证。缺少同步屏障时，不能确认每秒刷盘的恢复结果。</p>
 <div class="wrap"><table><thead><tr><th data-en="Interface">接口</th><th data-en="Write and query">写入与查询</th><th data-en="Delete">删除</th></tr></thead>
 <tbody><tr><th>Vector Sets</th><td>VADD · VSIM</td><td>VREM</td></tr><tr><th>Search</th><td>FT.CREATE · HSET · FT.SEARCH</td><td>DEL</td></tr><tr><th>ANN</th><td>IDX.CREATE · HSET · IDX.QUERY</td><td>DEL</td></tr></tbody></table></div>
 <h3 data-en="Order and visibility">排序与可见性</h3>
 <p data-en="Known cosine neighbors must appear exactly once. Checks include negative similarity, scaled queries, ties, overwrites, deletion and reinsertion.">检查已知余弦近邻的顺序和唯一性，覆盖负相似度、查询缩放、同分、覆盖、删除和重新插入。</p>
 <h3 data-en="Boundaries and liveness">边界与存活</h3>
-<p data-en="Repeat mutations 16 times. Reject mismatched dimensions and verify that subsequent queries still return the original results.">连续执行 16 次变更循环。维度不匹配时须拒绝查询，并核对错误后的查询仍能返回原始结果。</p>
+<p data-en="Repeat mutations 16 times and test K above the population. Reject mismatched dimensions and verify that subsequent queries still return the original results.">连续执行 16 次变更循环，并检查 K 超过记录总数的情况。维度不匹配时须拒绝查询，并核对错误后的查询仍能返回原始结果。</p>
 <h3 data-en="Process recovery">进程恢复</h3>
-<p data-en="After acknowledged writes, overwrite and deletion, terminate the isolated process and restart on the same files. Check the neighbor order, deleted ID and a new write. Everysec requires a verified synchronization barrier. This is not a power-loss test.">在隔离进程确认插入、覆盖和删除后强制终止，使用原文件重启。检查近邻顺序、已删除 ID 和恢复后写入。Everysec 要求可验证的同步屏障。此测试不模拟断电。</p>
+<p data-en="After acknowledged writes, overwrite and deletion, terminate the isolated process and restart on the same files. Check every fixture record, deletion and neighbor order. Restart again after reinsertion. Everysec requires a verified synchronization barrier. This is not a power-loss test.">在隔离进程确认插入、覆盖和删除后强制终止，使用原文件重启。检查全部测试记录、已删除 ID 和近邻顺序，重新插入后再次重启核对。Everysec 要求可验证的同步屏障。此测试不模拟断电。</p>
 </section>

@@ -192,6 +192,7 @@ def main():
     p.add_argument("--minimal", action="store_true", help="explicitly omit the bundle")
     p.add_argument("--module-dir")
     p.add_argument("--label")
+    p.add_argument("--receipt", type=Path)
     p.add_argument("--steps", type=int, default=500)
     p.add_argument("--timeout", type=float, default=5)
     p.add_argument("--deadline", type=int, default=480, help="per case, seconds")
@@ -236,6 +237,11 @@ def main():
     o.out.mkdir(parents=True, exist_ok=False)
     root = Path(__file__).parent
     binary = Path(o.argv[0])
+    if o.receipt:
+        receipt = json.loads(o.receipt.read_bytes())
+        if receipt["path"] != str(binary) or receipt["files"][str(binary)] != digest(binary):
+            p.error("distribution receipt mismatch")
+        o.receipt = receipt
     meta = dict(
         vars(o),
         out=str(o.out),

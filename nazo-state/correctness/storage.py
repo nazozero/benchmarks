@@ -97,6 +97,35 @@ def basic(mode, synced=False):
         return {"explicit_sync": sync}
 
 
+@labcase("storage.collections-twice", "RPUSH LPOP LRANGE SADD SREM SMEMBERS ZADD ZREM ZRANGE HSET HDEL HGETALL SET GET DEL EXISTS")
+def collections_twice(t):
+    """Check deletes, ordering, tied scores, binary data and post-restart writes."""
+    n = t.node("collections", "always")
+    for step in (1, 2):
+        c = n.db
+        token = b"\x00\xff " + bytes([step])
+        c.check(("RPUSH", "l", "old", token), 2)
+        c.check("LPOP l", b"old")
+        c.check(("SADD", "s", "old", token), 2)
+        c.check("SREM s old", 1)
+        c.check("ZADD z 2 b 2 a 0 old", 3)
+        c.check("ZREM z old", 1)
+        c.check(("HSET", "h", "old", 1, "field", token), 2)
+        c.check("HDEL h old", 1)
+        c.check("SET gone yes", b"OK")
+        c.check("DEL gone", 1)
+        c.check(("SET", "v", token), b"OK")
+        after_crash(n, f"collections-{step}")
+        c = n.db
+        c.check("GET v", token)
+        c.check("EXISTS gone", 0)
+        c.check("LRANGE l 0 -1", [token])
+        c.check("SMEMBERS s", [token])
+        c.check("ZRANGE z 0 -1 WITHSCORES", [b"a", b"2", b"b", b"2"])
+        c.check("HGETALL h", [b"field", token])
+        c.check("DEL l s z h", 4)
+
+
 def recovered_writes(values):
     # A crash can separate MSET from INCR, but cannot split a single MSET.
     for i in range(32):
@@ -455,23 +484,27 @@ fault("full", "everysec", crash=True)
 def vector_recovery(api, commands, mode):
     @labcase(f"storage.vector-{api}-{mode}", commands)
     def verify(t):
-        from .vector import Index
+        from .vector import Index, recovered
         n = t.node("vector", mode)
-        idx = Index(n.db, api, 4)
+        idx = Index(n.db, api, 4, audit=True)
         for i in range(8):
             idx.put(i, (8-i, i, 0, 0))
         idx.put(0, (-1, 0, 0, 0))
         idx.remove(3)
+        idx.wait((1, 0, 0, 0), [1, 2, 4, 5, 6, 7, 0])
+        idx.contents([3])
         if mode != "always":
             barrier(n, mode, required=True)
         after_crash(n, "vector-disk")
         idx.c = n.db
-        idx.wait((1, 0, 0, 0), [1, 2, 4, 5, 6, 7, 0])
-        idx.expect((-1, 0, 0, 0), [0])
-        idx.expect((5, 3, 0, 0), [2, 4, 1, 5, 6, 7, 0])
-        idx.put(3, (1, 0, 0, 0))
-        idx.wait((1, 0, 0, 0), [3])
-        return {"mode": mode, "api": api, "acknowledged": 10}
+        recovered(idx)
+        if mode != "always":
+            barrier(n, mode, required=True)
+        after_crash(n, "vector-reinsert")
+        idx.c = n.db
+        idx.wait((1, 0, 0, 0), [3, 1, 2, 4, 5, 6, 7, 0])
+        idx.contents()
+        return {"mode": mode, "api": api, "acknowledged": 11, "restarts": 2}
 
 
 for _api, _commands in [

@@ -1,0 +1,19 @@
+{
+  "storage": {
+    "modes": {
+      "always": [
+        "--aof",
+        "--recover",
+        "--aof-commit-freq",
+        "0",
+        "--aof-commit-wait"
+      ],
+      "everysec": [
+        "--aof",
+        "--recover",
+        "--aof-commit-freq",
+        "1000"
+      ]
+    }
+  }
+}

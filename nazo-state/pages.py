@@ -50,6 +50,9 @@ def attach(folder):
                 'href="resp/"><span data-en="Open results">查看实测结果')
     else:
         replace(folder/'index.html','<!-- latest -->',actions)
+        if publication.read(site/'COMPLETE.json')['kind']=='comparison':
+            import correctness_site
+            correctness_site.render(folder,checked)
 
 
 def build(src, out):
@@ -96,6 +99,11 @@ def build(src, out):
         if folder.exists():
             require(not folder.is_symlink(), 'invalid bundle')
             shutil.copytree(folder,out/name/'public',symlinks=True)
+            if name=="correctness" and (src/name/"supplement").exists():
+                extra=src/name/"supplement"
+                publication.verify(extra)
+                require(publication.read(extra/"COMPLETE.json")["kind"]=="comparison","wrong supplement")
+                shutil.copytree(extra,out/name/"supplement",symlinks=True)
             attach(out/name)
 
 

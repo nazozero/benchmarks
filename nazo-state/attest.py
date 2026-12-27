@@ -47,7 +47,14 @@ def verify_time(file, checksum=None, query=None):
 def fetch(path, query=None):
     request = Request('https://freetsa.org/'+path,data=query,
                       headers={'Content-Type':'application/timestamp-query'} if query else {})
-    with urlopen(request,timeout=4) as response:
+    for attempt in range(3):
+        try:
+            response = urlopen(request, timeout=12)
+            break
+        except OSError:
+            if attempt == 2:
+                raise
+    with response:
         require(response.url.startswith('https://freetsa.org/'),'unexpected TSA redirect')
         return response.read(131072)
 

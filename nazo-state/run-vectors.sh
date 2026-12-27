@@ -3,6 +3,11 @@
 set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 envdir="${XDG_CACHE_HOME:-$HOME/.cache}/resp-vector-v1"
+case " $* " in
+  *" --offline "*) export PIP_NO_INDEX=1 ;;
+  *" --services "*|*" --services="*|*" --help "*|*" -h "*) ;;
+  *) . "$here/bootstrap-linux.sh" ;;
+esac
 if [[ ! -x "$envdir/bin/python" ]]; then
     python3 -m venv "$envdir"
 fi

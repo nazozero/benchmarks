@@ -1,0 +1,9 @@
+{
+  "storage": {
+    "modes": {
+      "everysec": [
+        "--aof"
+      ]
+    }
+  }
+}

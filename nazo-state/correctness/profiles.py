@@ -87,7 +87,7 @@ def storage_status(cfg, op):
         return "N/A", "operation outside storage contract"
     if op in ("save", "bgsave"):
         return None if cfg.get("snapshot") else ("UNVERIFIED", "no snapshot path")
-    mode = op.split("-")[-1] if op.startswith(("crash-", "basic-")) else "always"
+    mode = op.split("-")[-1] if op.startswith(("crash-", "basic-", "vector-")) else "always"
     if op.startswith(("crash-synced-", "basic-synced-")) and mode not in cfg.get("barriers", {}):
         return "UNVERIFIED", "no explicit synchronization barrier for " + mode
     if op == "checkpoint" or op == "fault-no-eio":

@@ -27,7 +27,9 @@ class Handler(socketserver.StreamRequestHandler):
                 return
             cmd = msg[0].decode()
             args = msg[1:]
-            if cmd == "CONFIG":
+            if cmd == "COMMAND":
+                out = b"*1\r\n$-1\r\n"
+            elif cmd == "CONFIG":
                 out = wire.pack([b"appendfsync", b"always"])
             elif cmd == "PING":
                 out = b"+PONG\r\n"
@@ -45,8 +47,10 @@ class Handler(socketserver.StreamRequestHandler):
                             )
                         )
                     out = (
-                        wire.pack(value)
-                        if isinstance(value, list)
+                        b"$-1\r\n"
+                        if value is None
+                        else wire.pack(value)
+                        if isinstance(value, (list, tuple))
                         else b":%d\r\n" % value
                     )
                 except wire.ReplyError:
@@ -55,6 +59,34 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 class Checks(unittest.TestCase):
+    def test_tie_credit(self):
+        self.assertEqual(report.credit([1, 2], [1, 3], [1, [2, 3]]), 2)
+        self.assertEqual(report.credit([1, 2], [2, 3], [1, [2, 3]]), 1)
+
+    def test_replay_rejects_reversed_neighbors(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            hits = dict(hits=[[1, 0]], query_order=[0], recall=1)
+            evidence = {"job": dict(status="ok", probes=[hits], series={})}
+            (root / "results.json.gz").write_bytes(
+                gzip.compress(json.dumps(evidence).encode())
+            )
+            with self.assertRaisesRegex(ValueError, "cosine order"):
+                run.replay_neighbors(root, ([(1, 0), (0, 1)], [(1, 0)], [[0, 1]], {}))
+
+    def test_index_cardinality(self):
+        from types import SimpleNamespace
+
+        for api, response in (
+            ("ft", [b"num_docs", 4, b"indexing", 0]),
+            ("idx", [[b"name", b"key", b"state", b"ready", b"entries", b"4"]]),
+            ("vsim", 4),
+        ):
+            idx = SimpleNamespace(
+                api=api, name="key", c=lambda *_, value=response: value
+            )
+            self.assertEqual(run.index_count(idx), 4)
+
     def test_targets(self):
         self.assertEqual(
             report.choose([dict(recall=0.97, p99_us=10), dict(recall=0.93, p99_us=5)]),
@@ -132,15 +164,16 @@ class Checks(unittest.TestCase):
         def record(r=None):
             order = list(range(128)) if r is None else list(range(128, 512))
             if r is not None:
+                order *= 8
                 random.Random(2026 + r).shuffle(order)
             n = len(order)
             return dict(
                 query_order=order,
                 hits=[list(range(10))] * n,
                 latency_ns=[1000] * n,
-                elapsed_ns=1000000,
-                workers=[[0, 1000000, 500000]],
-                qps=n * 1000,
+                elapsed_ns=10000000,
+                workers=[[0, 10000000, 5000000]],
+                qps=n * 100,
                 recall=1,
                 p50_us=1,
                 p95_us=1,
@@ -148,7 +181,7 @@ class Checks(unittest.TestCase):
                 pss_kib=42,
                 client_busy=50,
                 limited=False,
-                server_cpu_ns=100000,
+                server_cpu_ns=1000000,
                 server_cores=0.1,
             )
 
@@ -156,7 +189,9 @@ class Checks(unittest.TestCase):
             root = Path(d)
             key = attest.keys(root)
             plan = dict(
-                protocol="resp-vector-v1",
+                protocol="resp-vector-v2",
+                repeats=8,
+                ties={},
                 signer=digest(root / "signer.pem"),
                 expected=[list(range(10))] * 512,
                 count=12,
@@ -184,6 +219,8 @@ class Checks(unittest.TestCase):
                     status="ok",
                     api="ft",
                     build=dict(
+                        epoch=0,
+                        indexed=12,
                         load_and_probe_ns=2,
                         insert_ns=1,
                         pss_kib=1,
@@ -200,6 +237,8 @@ class Checks(unittest.TestCase):
                     ),
                 )
             }
+            item = results["1-fixture"]
+            item["builds"] = [dict(item["build"], epoch=i) for i in range(3)]
             run.checkpoint.write(
                 root / "results.json.gz", gzip.compress(run.canonical(results), mtime=0)
             )

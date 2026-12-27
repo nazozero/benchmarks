@@ -287,7 +287,7 @@ def cpu(pid):
 def launch(argv, cores, folder, log):
     return subprocess.Popen(argv, cwd=folder, stdout=log, stderr=subprocess.STDOUT,
                             start_new_session=True, preexec_fn=lambda: os.sched_setaffinity(0, cores),
-                            env={'PATH': '/usr/local/bin:/usr/bin:/bin', 'LC_ALL': 'C',
+                            env={**({'DOTNET_ROOT': os.environ['DOTNET_ROOT']} if 'DOTNET_ROOT' in os.environ else {}), 'PATH': '/usr/local/bin:/usr/bin:/bin', 'LC_ALL': 'C',
                                  'HOME': str(folder), 'TMPDIR': str(folder)})
 
 

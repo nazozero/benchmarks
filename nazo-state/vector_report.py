@@ -35,7 +35,9 @@ def interval(samples):
         "invalid sample",
     )
     rng = random.Random(2026)
-    boot = sorted(st.median(rng.choices(samples, k=ROUNDS)) for _ in range(2000))
+    # Keep each build's four dependent rounds together.
+    blocks = [samples[i : i + 4] for i in range(0, ROUNDS, 4)]
+    boot = sorted(st.median(sum(rng.choices(blocks, k=3), [])) for _ in range(2000))
     return [st.median(samples), boot[49], boot[1949]]
 
 
@@ -57,9 +59,27 @@ def summary(rounds, aa):
     return out
 
 
+def credit(want, hits, tie=None):
+    if not tie:
+        return len(set(want).intersection(hits))
+    # A tied alternative can replace only a boundary neighbor, never a closer one.
+    strict, alternatives = tie
+    return len(set(want[:strict]).intersection(hits)) + min(
+        len(want) - strict, len(set(alternatives).intersection(hits))
+    )
+
+
+def recall_at_k(expected, order, hits, ties):
+    return st.mean(
+        credit(expected[i], h, ties.get(str(i))) / len(expected[i])
+        for i, h in zip(order, hits, strict=True)
+    )
+
+
 def audit_window(r, plan, clients, round_no=None):
     indices = list(range(128)) if round_no is None else list(range(128, 512))
     if round_no is not None:
+        indices *= plan.get("repeats", 1)
         random.Random(2026 + round_no).shuffle(indices)
     order = [i for worker in range(clients) for i in indices[worker::clients]]
     require(
@@ -100,9 +120,7 @@ def audit_window(r, plan, clients, round_no=None):
             and all(type(i) is int and 0 <= i < plan["count"] for i in ids),
             "invalid neighbors",
         )
-    recall = st.mean(
-        len(set(h) & set(plan["expected"][i])) / 10 for i, h in zip(order, r["hits"])
-    )
+    recall = recall_at_k(plan["expected"], order, r["hits"], plan["ties"])
     require(recall == r["recall"], "incorrect recall")
 
 
@@ -119,7 +137,7 @@ def verify(root, formal=True):
         and type(p["dim"]) is int
         and p["dim"] > 0
         and re.fullmatch(r"[0-9a-f]{64}", p["dataset"])
-        and p["protocol"] == "resp-vector-v1"
+        and p["protocol"] == "resp-vector-v2"
         and p["signer"] == digest(root / "signer.pem")
         and m["plan"] == digest(plan)
         and m["results"] == digest(root / "results.json.gz"),
@@ -150,6 +168,18 @@ def verify(root, formal=True):
         and p["stability_seconds"] == 300,
         "wrong protocol",
     )
+    for key, (strict, alternatives) in p["ties"].items():
+        require(
+            key == str(int(key))
+            and 0 <= int(key) < 512
+            and type(strict) is int
+            and 0 <= strict < 10
+            and len(alternatives) == len(set(alternatives)) > 10 - strict
+            and all(type(i) is int and 0 <= i < p["count"] for i in alternatives)
+            and not set(p["expected"][int(key)][:strict]).intersection(alternatives)
+            and set(p["expected"][int(key)][strict:]).issubset(alternatives),
+            "invalid boundary ties",
+        )
     import increments
 
     env = p["environment"]
@@ -162,7 +192,14 @@ def verify(root, formal=True):
     )
     require(
         p["clients"]
-        == sorted({1, min(4, len(env["client"])), min(16, len(env["client"]))}),
+        == sorted(
+            {
+                1,
+                min(4, len(env["client"])),
+                min(16, len(env["client"])),
+                min(32, len(env["client"])),
+            }
+        ),
         "changed concurrency",
     )
     require(
@@ -195,6 +232,18 @@ def verify(root, formal=True):
             len(item["probes"]) == len(CANDIDATES)
             and item["selection"] == choose(item["probes"]),
             "invalid calibration",
+        )
+        require(
+            p["repeats"] == 8
+            and len(item["builds"]) == 3
+            and item["builds"][0] == item["build"]
+            and all(
+                b["epoch"] == i
+                and b["indexed"] == p["count"]
+                and b["load_and_probe_ns"] >= b["insert_ns"] > 0
+                for i, b in enumerate(item["builds"])
+            ),
+            "invalid rebuild schedule",
         )
         for i, probe in enumerate(item["probes"]):
             if probe.get("unsupported"):
@@ -258,6 +307,13 @@ def verify(root, formal=True):
                     )
                 )
     require(rows, "no measurements")
+    # Compare only like-for-like concurrency steps for the same build series.
+    previous = {}
+    for row in sorted(rows, key=lambda r: r["clients"]):
+        key = row["job"], row["ef"]
+        prior = previous.get(key)
+        row["scale"] = row["qps"][0] / prior if prior else None
+        previous[key] = row["qps"][0]
     return rows
 
 
@@ -308,8 +364,8 @@ def render(src, out):
     body += (
         "<p>"
         + bi(
-            "按相同核数和并发比较 Recall@10、QPS 与 P99。每项 12 轮，另做两次 A/A 对照。",
-            "Compare Recall@10, QPS and P99 at equal core and concurrency budgets. Each point uses 12 rounds and two A/A controls.",
+            "按相同核数和并发比较 Recall@10、QPS 与 P99。每项独立建索引 3 次，每次 4 轮，另做两次 A/A 对照。每轮 384 条留出查询各重复 8 次。",
+            "Compare Recall@10, QPS and P99 at equal core and concurrency budgets. Each point uses three fresh builds of four rounds and two A/A controls. Each round repeats 384 held-out queries eight times.",
         )
         + "</p>"
     )
@@ -352,6 +408,15 @@ def render(src, out):
                     )
                     + "</p>"
                 )
+                for threshold in TARGETS:
+                    body += f"<h4>Recall@10 ≥ {threshold:.0%}</h4>"
+                    eligible = [r for r in group if threshold in r["targets"]]
+                    if not eligible:
+                        body += bi(
+                            "没有达到该召回率的测量点", "No qualifying measurements"
+                        )
+                    for r in eligible:
+                        body += f"<p>{escape(r['job'])} · EF {r['ef'] or 'default'} · {r['qps'][0]:,.0f} QPS · P99 {r['p99_us'][0]:,.1f} µs</p>"
                 peak = max(r["qps"][0] for r in group)
                 lo = max(0, min(r["recall"][0] for r in group) - 0.01)
                 body += f'<svg viewBox="0 0 660 250" role="img" aria-label="Recall@10 × QPS"><path d="M80 20V220H636" stroke="currentColor" fill="none"/><text x="2" y="24">{peak:,.0f}</text><text x="70" y="242">{lo:.1%}</text><text x="600" y="242">100%</text>'
@@ -369,13 +434,16 @@ def render(src, out):
                     '</svg><div class="wrap"><table><thead><tr><th>'
                     + bi("服务", "Service")
                     + "</th><th>EF</th><th>Recall@10</th><th>≥ Recall</th><th>CPU / PSS MiB</th><th>QPS · 95% CI</th><th>P50 / P95 / P99 µs</th><th>A/A QPS / P99 %</th><th>"
-                    + bi("客户端繁忙度", "Client busy")
+                    + bi(
+                        "客户端繁忙度 · 相对上档吞吐", "Client busy · QPS vs prior tier"
+                    )
                     + "</th></tr></thead><tbody>"
                 )
                 for r in group:
+                    scale = f"{r['scale']:.2f}×" if r["scale"] else "—"
                     q, a, b = r["qps"]
                     target = f"{max(r['targets']):.0%}" if r["targets"] else "—"
-                    body += f"<tr><th>{escape(r['job'])}</th><td>{r['ef'] or 'default'}</td><td>{r['recall'][0]:.3%}</td><td>{target}</td><td>{r['server_cores']:.2f} / {r['pss_mib']:.1f}</td><td>{q:,.0f} [{a:,.0f}, {b:,.0f}]</td><td>{r['p50_us'][0]:,.1f} / {r['p95_us'][0]:,.1f} / {r['p99_us'][0]:,.1f}</td><td>{r['aa_qps']:.2f} / {r['aa_p99_us']:.2f}</td><td>{r['client_busy']:.1f}%</td></tr>"
+                    body += f"<tr><th>{escape(r['job'])}</th><td>{r['ef'] or 'default'}</td><td>{r['recall'][0]:.3%}</td><td>{target}</td><td>{r['server_cores']:.2f} / {r['pss_mib']:.1f}</td><td>{q:,.0f} [{a:,.0f}, {b:,.0f}]</td><td>{r['p50_us'][0]:,.1f} / {r['p95_us'][0]:,.1f} / {r['p99_us'][0]:,.1f}</td><td>{r['aa_qps']:.2f} / {r['aa_p99_us']:.2f}</td><td>{r['client_busy']:.1f}% · {scale}</td></tr>"
                 body += "</tbody></table></div></details>"
         body += (
             "<h3>"

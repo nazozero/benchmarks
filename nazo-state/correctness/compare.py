@@ -30,6 +30,12 @@ def check_contracts(plans):
         for plan in plans:
             entries = plan["profile"].get(key, {})
             selected = {k: v for k, v in entries.items() if prefix + k in plan["selected"]}
+            # Native storage modes vary. Only allow declared exclusions from
+            # the bundled preset, and retain the N/A cells in the public table.
+            if key == "not_applicable" and not plan.get("contract_only") and selected:
+                presets = Path(__file__).with_name("presets")
+                if any(plan["profile"] == json.loads(path.read_bytes()) for path in presets.glob("*.json")):
+                    selected = {}
             contracts.add(json.dumps(selected, sort_keys=True))
         if len(contracts) != 1:
             raise ValueError("different test contracts: " + key)

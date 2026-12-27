@@ -50,6 +50,8 @@ def owns_port(pid, port):
         for row in Path("/proc/net/tcp").read_text().splitlines()[1:]
         if row.split()[1] == f"0100007F:{port:04X}" and row.split()[3] == "0A"
     }
+    if not sockets:
+        return False
     for fd in Path(f"/proc/{pid}/fd").iterdir():
         try:
             if os.readlink(fd) in {f"socket:[{i}]" for i in sockets}:
@@ -127,7 +129,7 @@ def server(options, folder, trace, *, connect=True):
             stdout=log,
             stderr=log,
             start_new_session=True,
-            env={"PATH": os.defpath, "HOME": work, "LC_ALL": "C"},
+            env={**({"DOTNET_ROOT": os.environ["DOTNET_ROOT"]} if "DOTNET_ROOT" in os.environ else {}), "PATH": os.defpath, "HOME": work, "LC_ALL": "C"},
         )
         f = None
         try:

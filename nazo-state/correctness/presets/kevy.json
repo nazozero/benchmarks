@@ -1,0 +1,14 @@
+{
+  "storage": {
+    "modes": {
+      "always": [
+        "--config",
+        "kevy.toml"
+      ],
+      "everysec": [
+        "--config",
+        "kevy.toml"
+      ]
+    }
+  }
+}

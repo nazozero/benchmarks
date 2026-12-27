@@ -29,7 +29,7 @@ from correctness import vector as v
 from correctness.features import verify_files, verify_loaded
 from measure import require
 from suite import canonical, digest
-from vector_report import CANDIDATES, CONTROLS, ROUNDS, choose, verify
+from vector_report import CANDIDATES, CONTROLS, choose, credit, recall_at_k, verify
 
 SOURCE = "https://ann-benchmarks.com/glove-100-angular.hdf5"
 
@@ -66,10 +66,25 @@ def dataset(path, n=512, k=10):
         candidates = np.column_stack(
             (ids, np.broadcast_to(np.arange(i, i + len(block)), (n, len(block))))
         )
-        top = np.argsort(-values, axis=1, kind="stable")[:, :k]
+        top = np.argsort(-values, axis=1, kind="stable")[:, : k + 1]
         scores = np.take_along_axis(values, top, axis=1)
         ids = np.take_along_axis(candidates, top, axis=1)
-    return train, query, ids.tolist()
+    ties = {}
+    if len(train) > k:
+        for i in np.flatnonzero(abs(scores[:, k - 1] - scores[:, k]) <= 1e-12):
+            threshold = scores[i, k - 1]
+            strict = int(np.sum(scores[i, :k] > threshold + 1e-12))
+            equal = []
+            for j in range(0, len(train), 4096):
+                block = train[j : j + 4096].astype("float64")
+                block /= np.linalg.norm(block, axis=1)[:, None]
+                equal.extend(
+                    (
+                        j + np.flatnonzero(abs(block @ q[i] - threshold) <= 1e-12)
+                    ).tolist()
+                )
+            ties[str(i)] = [strict, equal]
+    return train, query, ids[:, :k].tolist(), ties
 
 
 @contextmanager
@@ -121,7 +136,7 @@ def worker(cmds):
     return start, time.perf_counter_ns(), time.process_time_ns() - cpu, samples
 
 
-def window(pool, clients, index, commands, order, train, q, truth, proc):
+def window(pool, clients, index, commands, order, train, q, truth, proc, ties=None):
     cpu = measure.cpu(proc.pid)
     groups = [order[i::clients] for i in range(clients)]
     tasks = [pool.submit(worker, [commands[j] for j in g]) for g in groups]
@@ -137,6 +152,8 @@ def window(pool, clients, index, commands, order, train, q, truth, proc):
             indices.append(i)
             hits.append(index.decode(reply, len(truth[i])))
     recall = v.assess(train, [q[i] for i in indices], [truth[i] for i in indices], hits)
+    if ties:
+        recall = recall_at_k(truth, indices, hits, ties)
     busy = max(100 * c / (b - a) for a, b, c, _ in results)
     times = sorted(timings)
     return dict(
@@ -169,8 +186,45 @@ def pool_for(port, clients):
     )
 
 
-def exercise(index, proc, port, inputs, plan, save):
-    train, q, truth = inputs
+def index_count(index):
+    def fields(reply):
+        return dict(zip(reply[::2], reply[1::2], strict=True))
+
+    if index.api == "vsim":
+        return int(index.c("VCARD", index.name))
+    if index.api == "idx":
+        for row in index.c("IDX.LIST"):
+            meta = fields(row)
+            if meta[b"name"] == index.name.encode() and meta[b"state"] == b"ready":
+                return int(meta[b"entries"])
+        return None
+    info = fields(index.c("FT.INFO", index.name))
+    if int(info.get(b"indexing", 0)):
+        return None
+    return int(info[b"num_docs"])
+
+
+def ready_index(index, train):
+    deadline = time.monotonic() + 120
+    while index_count(index) != len(train):
+        require(time.monotonic() < deadline, "index cardinality did not converge")
+        time.sleep(0.1)
+    for i in sorted(
+        {0, len(train) - 1, *range(0, len(train), max(1, len(train) // 64))}
+    ):
+        # A duplicate normalized vector may be an equally valid top-1.
+        q = train[i]
+        reply = index.c(*index.query(q, 1))
+        hit = index.decode(reply, 1)[0]
+        require(
+            math.fsum(a * b for a, b in zip(v.unit(train[hit]), v.unit(q), strict=True))
+            >= 1 - 1e-6,
+            "index visibility",
+        )
+
+
+def exercise(index, proc, port, inputs, plan, epoch):
+    train, q, truth, ties = inputs
     start = time.perf_counter_ns()
     peak = measure.memory(proc.pid)["Pss"]
     for i, x in enumerate(train):
@@ -178,12 +232,11 @@ def exercise(index, proc, port, inputs, plan, save):
         if i % 4096 == 0:
             peak = max(peak, measure.memory(proc.pid)["Pss"])
     loaded = time.perf_counter_ns()
-    for i in sorted(
-        {0, len(train) - 1, *range(0, len(train), max(1, len(train) // 64))}
-    ):
-        index.wait(train[i], [i])
+    ready_index(index, train)
     ready = time.perf_counter_ns()
     build = dict(
+        indexed=len(train),
+        epoch=epoch,
         insert_ns=loaded - start,
         sampled_peak_pss_kib=max(peak, measure.memory(proc.pid)["Pss"]),
         load_and_probe_ns=ready - start,
@@ -205,14 +258,14 @@ def exercise(index, proc, port, inputs, plan, save):
                 probes.append(dict(recall=-1, unsupported=True))
                 continue
             probes.append(
-                window(pool, 1, index, cmds, list(range(128)), train, q, truth, proc)
+                window(
+                    pool, 1, index, cmds, list(range(128)), train, q, truth, proc, ties
+                )
             )
-    selection = save(
-        "calibration", lambda: dict(probes=probes, selection=choose(probes))
-    )
-    probes, selection = selection["probes"], selection["selection"]
+    selection = choose(probes)
     winners = [i for i, probe in enumerate(probes) if not probe.get("unsupported")]
     require(winners, "no calibrated point reaches minimum recall")
+    winners = winners[epoch % len(winners) :] + winners[: epoch % len(winners)]
     series = {}
     for candidate in winners:
         cmds = [index.query(x, 10, CANDIDATES[candidate]) for x in q]
@@ -222,19 +275,18 @@ def exercise(index, proc, port, inputs, plan, save):
 
                 def run(order):
                     return window(
-                        pool, clients, index, cmds, order, train, q, truth, proc
+                        pool, clients, index, cmds, order, train, q, truth, proc, ties
                     )
 
                 run(list(range(128)))
                 rounds = []
                 controls = []
-                for r in range(ROUNDS):
-                    order = list(range(128, len(q)))
+                for r in range(epoch * 4, epoch * 4 + 4):
+                    order = list(range(128, len(q))) * plan["repeats"]
                     random.Random(2026 + r).shuffle(order)
-                    key = f"{candidate}-{clients}-{r}"
-                    rounds.append(save(key, lambda: run(order)))
+                    rounds.append(run(order))
                     if r in CONTROLS:
-                        controls.append(save(key + "-aa", lambda: run(order)))
+                        controls.append(run(order))
                 series[str(candidate)][str(clients)] = dict(
                     rounds=rounds, controls=controls
                 )
@@ -265,7 +317,7 @@ def journal(root, private, plan_sha):
     return save
 
 
-def stability(index, proc, queries, truth, ef, seconds=300):
+def stability(index, proc, queries, truth, ef, ties, seconds=300):
     cmds = [index.query(q, 10, ef) for q in queries]
     blocks = []
     start = time.monotonic()
@@ -278,7 +330,7 @@ def stability(index, proc, queries, truth, ef, seconds=300):
             before = time.perf_counter_ns()
             raw = index.c(*cmds[i])
             ns.append(time.perf_counter_ns() - before)
-            correct += len(set(index.decode(raw, 10)) & set(truth[i]))
+            correct += credit(truth[i], index.decode(raw, 10), ties.get(str(i + 128)))
         blocks.append(
             dict(
                 seconds=time.monotonic() - t,
@@ -301,11 +353,13 @@ def recovery(engine, cores, folder, api):
     with service(persistent, cores, folder, crash=True) as (proc, port):
         confirmation = fleet.confirm(port, persistent)
         with closing(v.Client(port, "crash", v.Silent(), 30)) as c:
-            idx = v.Index(c, api, 4)
+            idx = v.Index(c, api, 4, audit=True)
             for i in range(8):
                 idx.put(i, (8 - i, i, 0, 0))
             idx.put(0, (-1, 0, 0, 0))
             idx.remove(3)
+            idx.wait((1, 0, 0, 0), [1, 2, 4, 5, 6, 7, 0])
+            idx.contents([3])
             proc.kill()
             proc.wait(10)
             require(proc.returncode == -9, "not a controlled termination")
@@ -313,11 +367,7 @@ def recovery(engine, cores, folder, api):
     with service(persistent, cores, folder) as (_, port):
         with closing(v.Client(port, "restart", v.Silent(), 30)) as c:
             idx.c = c
-            idx.wait((1, 0, 0, 0), [1, 2, 4, 5, 6, 7, 0])
-            idx.expect((-1, 0, 0, 0), [0])
-            idx.expect((5, 3, 0, 0), [2, 4, 1, 5, 6, 7, 0])
-            idx.put(3, (1, 0, 0, 0))
-            idx.wait((1, 0, 0, 0), [3])
+            v.recovered(idx)
             verified = time.perf_counter_ns()
     return dict(
         status="passed", confirmation=confirmation, restart_and_verify_ns=verified - t
@@ -362,7 +412,18 @@ def provision(specs, cache, offline):
 
 
 def engines(config, offline=False):
-    specs = json.loads(config.read_bytes()) if config else None
+    if config is None:
+        from linux_suite import servers
+
+        result = servers(list(auto.COMMANDS), offline)
+        for engine in result.values():
+            engine["module_hashes"] = {
+                p: h
+                for p, h in engine["distribution"]["files"].items()
+                if p.endswith(".so")
+            }
+        return result
+    specs = json.loads(config.read_bytes())
     prepared = (
         provision(specs, config.resolve().parent / ".vector-bin", offline)
         if specs
@@ -407,8 +468,10 @@ def freeze(root, services, source, formal, inputs):
         for name in names[i % len(names) :] + names[: i % len(names)]:
             jobs[f"{count}-{name}"] = [name, count]
     return dict(
-        protocol="resp-vector-v1",
+        protocol="resp-vector-v2",
+        repeats=8,
         expected=inputs[2],
+        ties=inputs[3],
         count=len(inputs[0]),
         dim=inputs[0].shape[1],
         metric="cosine",
@@ -418,7 +481,12 @@ def freeze(root, services, source, formal, inputs):
         formal=formal,
         environment=increments.environment(info),
         clients=sorted(
-            {1, min(4, len(cpus["client_cpus"])), min(16, len(cpus["client_cpus"]))}
+            {
+                1,
+                min(4, len(cpus["client_cpus"])),
+                min(16, len(cpus["client_cpus"])),
+                min(32, len(cpus["client_cpus"])),
+            }
         ),
         jobs=jobs,
         order=list(jobs),
@@ -453,6 +521,19 @@ def signed(root, name, data, private, formal):
     attest.verify_local(path)
     if formal:
         attest.verify_time(path)
+
+
+@contextmanager
+def diagnostic_folder(root, job, epoch):
+    import shutil
+
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        try:
+            yield tmp
+        except Exception:
+            for log in Path(tmp).rglob("server.log"):
+                shutil.copyfile(log, root / f"{job}-{epoch}-{time.time_ns()}.log")
+            raise
 
 
 def run(root, source, services, formal):
@@ -494,13 +575,13 @@ def run(root, source, services, formal):
         cores = env["server"][:count]
         engine = services[name]
 
-        def execute():
+        def execute(epoch):
             verify_files(engine["module_hashes"])
             require(
                 digest(engine["argv"][0]) == plan["servers"][name]["binary"],
                 "binary changed",
             )
-            with tempfile.TemporaryDirectory(dir=root) as tmp:
+            with diagnostic_folder(root, job, epoch) as tmp:
                 folder = Path(tmp)
                 with (
                     service(engine, cores, folder) as (proc, port),
@@ -526,10 +607,10 @@ def run(root, source, services, formal):
                             port,
                             inputs,
                             plan,
-                            lambda k, f: save(job + "-" + k, f),
+                            epoch,
                         )
                         result["api"] = api
-                        if count == len(env["server"]):
+                        if epoch == 0 and count == len(env["server"]):
                             point = next(
                                 (
                                     i
@@ -540,24 +621,41 @@ def run(root, source, services, formal):
                                 ),
                                 0,
                             )
-                            result["stability"] = save(
-                                job + "-stable",
-                                lambda: stability(
-                                    idx,
-                                    proc,
-                                    inputs[1][128:],
-                                    inputs[2][128:],
-                                    CANDIDATES[point],
-                                ),
+                            result["stability"] = stability(
+                                idx,
+                                proc,
+                                inputs[1][128:],
+                                inputs[2][128:],
+                                CANDIDATES[point],
+                                inputs[3],
                             )
-                if count == len(env["server"]):
+                if epoch == 0 and count == len(env["server"]):
                     result["recovery"] = recovery(
                         engine, cores, folder / "recovery", api
                     )
                 return result
 
         try:
-            results[job] = save("job-" + job, execute)
+            # One atomic checkpoint per fresh process/index. Never splice a
+            # partial epoch into a rebuilt graph after interruption.
+            base = save(job + "-build-0", lambda: execute(0))
+            if base["status"] == "ok":
+                base["builds"] = [base["build"]]
+                for epoch in (1, 2):
+                    extra = save(f"{job}-build-{epoch}", lambda e=epoch: execute(e))
+                    require(
+                        extra.get("api") == base["api"]
+                        and extra["series"].keys() == base["series"].keys(),
+                        "API or EF changed",
+                    )
+                    base["builds"].append(extra["build"])
+                    for candidate, series in base["series"].items():
+                        for clients, record in series.items():
+                            for key in ("rounds", "controls"):
+                                record[key].extend(
+                                    extra["series"][candidate][clients][key]
+                                )
+            results[job] = base
             print(job, results[job]["status"], flush=True)
         except Exception as exc:
             import traceback
@@ -584,6 +682,26 @@ def run(root, source, services, formal):
     verify(root, formal)
 
 
+def replay_neighbors(root, inputs):
+    train, q, truth, ties = inputs
+    for item in json.loads(
+        gzip.decompress((root / "results.json.gz").read_bytes())
+    ).values():
+        if item["status"] != "ok":
+            continue
+        windows = [r for r in item["probes"] if not r.get("unsupported")]
+        for series in item["series"].values():
+            for sample in series.values():
+                windows.extend(sample["rounds"] + sample["controls"])
+        for r in windows:
+            ids = r["query_order"]
+            v.assess(train, [q[i] for i in ids], [truth[i] for i in ids], r["hits"])
+            require(
+                recall_at_k(truth, ids, r["hits"], ties) == r["recall"],
+                "cannot replay neighbors",
+            )
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["run", "review"])
@@ -596,11 +714,14 @@ def main():
     if args.action == "review":
         if args.data.exists():
             plan = json.loads((args.root / "plan.json").read_bytes())
+            inputs = dataset(args.data)
             require(
                 digest(args.data) == plan["dataset"]
-                and dataset(args.data)[2] == plan["expected"],
+                and inputs[2] == plan["expected"]
+                and inputs[3] == plan["ties"],
                 "dataset or truth mismatch",
             )
+            replay_neighbors(args.root, inputs)
         if args.export:
             require(
                 args.data.is_file() and not args.offline,
@@ -636,6 +757,7 @@ def main():
         if args.export:
             from vector_report import stage
 
+            replay_neighbors(args.root, dataset(args.data))
             stage(args.root, args.export)
 
 

@@ -1,0 +1,24 @@
+{
+  "storage": {
+    "modes": {
+      "always": [
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "always"
+      ],
+      "everysec": [
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "everysec"
+      ],
+      "no": [
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "no"
+      ]
+    }
+  }
+}
