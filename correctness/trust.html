@@ -3,10 +3,22 @@
 <!-- verified -->
 <article class="seal">
 <h3 data-en="Run notes · 2026-12-27">运行说明 · 2026-12-27</h3>
+<p><a href="https://github.com/nazozero/benchmarks/tree/1a6687dc1065302cd648dd10374218f3906ce9d1/nazo-state/correctness"><span data-en="Frozen runner and cases">本次冻结的工具与用例</span> · 1a6687d ↗</a></p>
 <p data-en="The public matrix includes scripting. Each case uses a fresh process or isolated group. The same Linux container hosted independent runs in parallel. Elapsed time is not a performance result.">公开矩阵包含脚本指令。每项使用独立进程或隔离的进程组，在同一 Linux 容器内分库并行。运行时长不作为性能指标。</p>
 <p><a href="https://github.com/nazozero/nazo-state/commit/51fd1bb5129d40ea760fdc64c3dfa831db6994ec">nazo-state · 51fd1bb</a> · <span data-en="All server features, upstream PGO P2 and LLD, single TLS-capable executable. Redis and Valkey each loaded four official modules. Valkey used the official bundle with private library paths. Garnet used .NET 10, RandomAccess storage and explicit cosine distance.">服务端全特性，采用官方 PGO P2 与 LLD 构建支持 TLS 的单一可执行文件。Redis 和 Valkey 各加载四个官方模块。Valkey 使用官方 Bundle 的独立库路径。Garnet 使用 .NET 10、RandomAccess 存储并明确指定余弦距离。</span></p>
-<p data-en="Dragonfly required io_uring for AOF. The container only allowed the epoll fallback, so its five AOF startup errors do not establish recovery failures. The TLS follow-up used OpenSSL 3.5.10 on the same four binaries with TLS profiles.">Dragonfly 的 AOF 要求 io_uring。此容器中服务回退到 epoll，五项 AOF 启动错误无法判定恢复行为。TLS 补测使用 OpenSSL 3.5.10，四个已配置 TLS 的服务与主测使用相同二进制文件。</p>
-<p data-en="Redis 8.12.2 returned the pre-update vector after restart in both Vector Sets recovery cases. Both corresponding Search cases passed. This observation is limited to the tested build, fixtures and storage modes.">Redis 8.12.2 的两项 Vector Sets 恢复检查均在重启后读到了更新前的向量。对应的两项 Search 恢复检查通过。该观察仅适用于本次构建、用例和持久化配置。</p>
+<p data-en="Dragonfly requires io_uring for AOF. The container did not provide it. AOF checks blocked at startup are marked UNVERIFIED. OpenSSL 3.5.10 was used for the classical and hybrid TLS checks in this matrix.">Dragonfly 的 AOF 依赖 io_uring，容器未提供此能力。受此限制无法启动的 AOF 用例记为未验证。经典和混合 TLS 均在主矩阵中使用 OpenSSL 3.5.10 验证。</p>
+</article>
+<article class="seal">
+<h3 data-en="Reading the negative cases">负向用例中的差异</h3>
+<p data-en="These examples summarize the private traces for this run. Signed public rows contain case IDs and statuses. Search the IDs under Boundaries and recovery to compare servers.">以下示例来自本轮私有记录的复查。签名公开表保留用例标识和状态，可在“边界与恢复”中搜索标识进行对照。</p>
+<ul>
+<li><b>Redis 8.12.2 · storage.vector-vsim-always / storage.vector-vsim-everysec</b>　<span data-en="For the updated member, VEMB returned [-1, 0, 0, 0] before termination and the original [8, 0, 0, 0] after restart. The corresponding Search cases passed. An independent offline repeat confirmed all four observations.">更新同一成员后，终止进程前 VEMB 读回 [-1, 0, 0, 0]，重启后读回原值 [8, 0, 0, 0]。对应的两项 Search 恢复检查通过。独立离线复测得到相同的四项结果。</span></li>
+<li><b>Kevy · storage.crash-expiry-always</b>　<span data-en="PERSIST returned 1 and PTTL returned -1 before process termination. After downtime beyond the original expiry, the key was absent on restart. Two independent offline repetitions agreed. Only the original run is counted.">进程终止前 PERSIST 返回 1，PTTL 返回 -1。停机跨过原到期时间后，重启未读到该键。另两次独立离线复测结果一致，主表只统计首次运行。</span></li>
+<li><b>Kevy · negative.set-options</b>　<span data-en="SET with both EX and PX returned OK. A second connection read the new value.">SET 同时指定 EX 与 PX 后返回 OK，另一条连接读到了新值。</span></li>
+<li><b>KiviDB · negative.json-array-index</b>　<span data-en="An out-of-bounds JSON.ARRINSERT returned [null]. The original array was unchanged.">JSON.ARRINSERT 索引越界时返回 [null]，原数组保持不变。</span></li>
+<li><b>Dragonfly · negative.type-zmpop / negative.type-bzmpop</b>　<span data-en="Both operations returned null on a string key. The contract expects WRONGTYPE.">两个操作访问字符串键时均返回空值，用例要求返回 WRONGTYPE。</span></li>
+<li><b>Garnet · negative.arity-del / negative.arity-mget</b>　<span data-en="Without key arguments, DEL returned 0 and MGET returned an empty array. The contract expects an argument error.">未指定键名时，DEL 返回 0，MGET 返回空数组，用例要求返回参数错误。</span></li>
+</ul>
 </article>
 <article class="seal pending"><span class="state muted" data-en="Historical report without timestamps">历史报告未取得可信时间戳</span>
 <p><span data-en="The eight-server archive predates timestamping. It remains available as historical data and will not be retroactively stamped.">此前的八库正确性验证未申请时间戳。保留原始统计供查阅，不事后补签。</span></p></article>

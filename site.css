@@ -174,6 +174,10 @@ td.PASS{color:#006956;font-weight:650}
 #matrix tbody th{font:13px var(--mono)}
 .filter{gap:10px;flex-wrap:wrap;font-size:14px}
 .filter button{background:#105c50;color:white}
+.filter label:has(#family){display:flex;align-items:center;gap:8px;grid-column:1/-1}
+#family{max-width:100%;flex:1}
+[data-page=negative] .steps{margin-bottom:20px}
+[data-page=negative] .filter{margin-top:20px}
 #count{margin-left:auto}
 .definitions td,.definitions th{text-align:left}
 .definitions td:nth-child(2){white-space:normal;min-width:260px}
@@ -288,6 +292,13 @@ nav a{font-size:12px}
  .seal{padding:16px}
 }
 @media(max-width:600px){[data-section="2"] .report-nav a:last-child{grid-column:1/-1}}
+@media(max-width:730px){
+ [data-section="1"] .report-nav{grid-template-columns:repeat(4,minmax(0,1fr))}
+ html:lang(en) [data-section="1"] .report-nav{grid-template-columns:repeat(2,minmax(0,1fr))}
+ [data-section="1"] .report-nav a{white-space:normal;text-align:center;line-height:1.35}
+ .filter label:has(#family){min-width:0}
+ .filter label:has(#family) span{white-space:nowrap}
+}
 @media(max-width:355px){.report-nav a{font-size:12px}}
 .report-nav:has([href="#trust"][aria-current])+.archive{display:none}
 

@@ -94,9 +94,11 @@ async function cases(){
      const th=document.createElement('th');th.textContent=name;$('head').append(th)
    });
    for(const s of ['PASS','FAIL','ERROR','REJECTED','UNSUPPORTED','UNVERIFIED','N/A'])status.add(new Option(s,s));
+   const family=$('family');
    function draw(){
+     const prefixes=family?.value.split(' ');
      const n=Number(engine.value),s=status.value,term=q.value.trim().toLowerCase();
-     const list=rows.filter(r=>r[0].toLowerCase().includes(term)&&(!s||(n?r[n]===s:r.slice(1).includes(s))));
+     const list=rows.filter(r=>(!prefixes||prefixes.some(p=>r[0].startsWith(p)))&&r[0].toLowerCase().includes(term)&&(!s||(n?r[n]===s:r.slice(1).includes(s))));
      $('body').replaceChildren(...list.map(r=>{
        const tr=document.createElement('tr');
        r.forEach((v,i)=>{const td=document.createElement(i?'td':'th');td.textContent=v;if(i)td.className=v;tr.append(td)});
@@ -106,7 +108,8 @@ async function cases(){
      $('matrix').scrollTop=0
    }
    q.oninput=engine.onchange=status.onchange=draw;
-   $('reset').onclick=()=>{q.value=status.value='';engine.value='0';draw()};draw()
+   if(family)family.onchange=draw;
+   $('reset').onclick=()=>{q.value=status.value='';engine.value='0';if(family)family.selectedIndex=0;draw()};draw()
  }catch{
    if(q.isConnected)$('count').textContent=say('无法读取数据，请下载 CSV','Unable to load. Download CSV.')
  }finally{
