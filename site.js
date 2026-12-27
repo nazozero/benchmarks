@@ -150,8 +150,8 @@ async function report(main,path,hash){
    if(section.hasAttribute('data-benchmark')&&!section.renderMetrics){
      const base=new URL('resp/measurements/',root);
      const [chart,rows]=await Promise.all([
-       import(new URL('chart.js?v=8',base).href),
-       data(new URL('summary.json?v=3',base).href,JSON.parse)
+       import(new URL('chart.js?v=9',base).href),
+       data(new URL('summary.json?v=4',base).href,JSON.parse)
      ]);
      if(!section.renderMetrics)chart.mount(section,rows)
    }
