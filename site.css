@@ -432,3 +432,13 @@ nav a{font-size:12px}
  [data-benchmark] [data-choices] button{min-height:44px}
  [data-benchmark] .bench-main [data-current]{flex:1;min-width:150px;font-size:16px}
 }
+
+/* Vector reports have their own axes and signed evidence. */
+[data-page=vectors] svg{display:block;width:100%;max-width:860px;margin:20px auto;color:var(--muted);font:14px var(--mono);fill:currentColor}
+[data-page=vectors] code{display:block;overflow-wrap:anywhere;font:13px/1.65 var(--mono)}
+[data-page=vectors] details{background:#fff;border:1px solid var(--line);padding:14px 18px;border-radius:12px;margin-top:10px}
+[data-page=vectors] summary{font-weight:650;cursor:pointer;color:var(--link)}
+[data-page=vectors] .seal{background:linear-gradient(110deg,#eff9f3,white);border-color:#bed7ce}
+[data-page=vectors] .seal h3{margin:0}
+[data-page=vectors] .seal p{margin:6px 0 0}
+@media(max-width:650px){[data-page=vectors] details{padding:10px}[data-page=vectors] td{padding:10px}}
