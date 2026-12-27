@@ -218,6 +218,11 @@ def snapshot(cmd):
         n = t.node("db")
         c = n.db
         c.check("SET k snapshot", b"OK")
+        c.check("SET removed old", b"OK")
+        c.check("DEL removed", 1)
+        c.check("SET counter 9223372036854775807", b"OK")
+        c.error("INCR counter", "ERR")
+        c.check("GET counter", b"9223372036854775807")
         reply = c(cmd)
         if cmd == "SAVE":
             eq(reply, b"OK")
@@ -230,6 +235,8 @@ def snapshot(cmd):
         c.check("SET k volatile", b"OK")
         after_crash(n, "snapshot")
         n.db.check("GET k", b"snapshot")
+        n.db.check("GET removed", None)
+        n.db.check("GET counter", b"9223372036854775807")
 
 
 for operation in ("SAVE", "BGSAVE"):
@@ -514,3 +521,114 @@ for _api, _commands in [
 ]:
     for _mode in ("always", "everysec"):
         vector_recovery(_api, _commands, _mode)
+
+
+def state_recovery(mode):
+    @labcase("storage.crash-prefix-" + mode, "MULTI EXEC SET GET INCR")
+    def prefix(t):
+        n = t.node("prefix", mode)
+        for i in range(1, 17):
+            n.db.check("MULTI", b"OK")
+            for q in (f"SET left {i}", f"SET right {i}", "INCR count"):
+                n.db.check(q, b"QUEUED")
+            n.db.check("EXEC", [b"OK", b"OK", i])
+        after_crash(n, "prefix", allow_empty=mode != "always")
+        state = [n.db("GET", key) for key in ("left", "right", "count")]
+        prefixes = [[None] * 3] + [[str(i).encode()] * 3 for i in range(1, 17)]
+        if state not in prefixes:
+            raise AssertionError(f"split transaction or replayed increment: {state!r}")
+        kept = prefixes.index(state)
+        if kept < 16 and mode != "always":
+            raise Unverified(f"unsynced transaction prefix recovered: {kept}/16")
+        eq(kept, 16)
+        return {"transactions": kept, "explicit_sync": False}
+
+    @labcase("storage.crash-transaction-" + mode, "MULTI EXEC DISCARD SET INCR GET")
+    def transaction(t):
+        n = t.node("transaction", mode)
+        c = n.db
+        c.check("SET counter 9223372036854775807", b"OK")
+        c.check("MULTI", b"OK")
+        c.check("SET discarded no", b"QUEUED")
+        c.check("DISCARD", b"OK")
+        c.check("MULTI", b"OK")
+        for q in ("SET a left", "INCR counter", "SET b right"):
+            c.check(q, b"QUEUED")
+        result = c("EXEC")
+        eq(len(result), 3)
+        eq([result[0], result[2]], [b"OK", b"OK"])
+        eq(isinstance(result[1], ReplyError) and any(
+            reason in str(result[1]).lower() for reason in ("overflow", "out of range")
+        ), True)
+
+        def verify(reader, value):
+            for key, expected in (("a", value), ("b", b"right"), ("counter", b"9223372036854775807"),
+                                  ("discarded", None), ("queued", None)):
+                reader.check(("GET", key), expected)
+
+        verify(n.connect(), b"left")
+        sync = barrier(n, mode, required=True) if mode != "always" else None
+        c.check("MULTI", b"OK")
+        c.check("SET queued invisible", b"QUEUED")
+        c.check("DEL b", b"QUEUED")
+        verify(n.connect(), b"left")
+        after_crash(n, "uncommitted")
+        verify(n.db, b"left")
+        n.db.check("SET a resumed", b"OK")
+        if sync:
+            barrier(n, mode, required=True)
+        after_crash(n, "resumed")
+        verify(n.db, b"resumed")
+        return {"explicit_sync": sync, "restarts": 2}
+
+    @labcase("storage.crash-expiry-" + mode, "SET GET PTTL PERSIST DEL")
+    def expiry(t):
+        n = t.node("expiry", mode)
+        c = n.db
+        c.check("SET renewed old PX 1500", b"OK")
+        c.check("SET renewed new", b"OK")
+        c.check("SET kept value PX 1500", b"OK")
+        c.check("PERSIST kept", 1)
+        c.check("SET gone old", b"OK")
+        c.check("DEL gone", 1)
+        c.check("SET live value PX 60000", b"OK")
+        c.check("SET short value PX 1500", b"OK")
+        c.check("GET short", b"value")
+        c.check("GET gone", None)
+        c.check("PTTL renewed", -1)
+        c.check("PTTL kept", -1)
+        sync = barrier(n, mode, required=True) if mode != "always" else None
+        start = time.monotonic()
+        ttl = c("PTTL", "live")
+        short = c("PTTL", "short")
+        if short <= 0:
+            raise Unverified("expiry window elapsed before crash")
+        eq(0 < ttl <= 60000 and short <= 1500, True)
+        n.stop(crash=True)
+        stopped = time.monotonic()
+        if stopped - start >= short / 1000:
+            raise Unverified("cannot establish live key at process death")
+        (t.folder / "expiry.json").write_text(json.dumps(files(n)))
+        time.sleep(short / 1000 + 0.05)
+        n.start()
+        for step in range(2):
+            reader = n.db
+            for key in ("gone", "short"):
+                reader.check(("GET", key), None)
+                reader.check(("PTTL", key), -2)
+            for key, value in (("kept", b"value"), ("renewed", b"new")):
+                reader.check(("GET", key), value)
+                reader.check(("PTTL", key), -1)
+            reader.check("GET live", b"value")
+            sent = time.monotonic()
+            remaining = reader("PTTL", "live")
+            end = time.monotonic()
+            eq(ttl - (end - start) * 1000 - 10 <= remaining <= ttl - (sent - stopped) * 1000 + 10, True)
+            if not step:
+                after_crash(n, "expiry-repeat")
+        return {"explicit_sync": sync, "restarts": 2, "short_ms": short,
+                "initial_ms": ttl, "remaining_ms": remaining}
+
+
+for _policy in ("always", "everysec", "no"):
+    state_recovery(_policy)

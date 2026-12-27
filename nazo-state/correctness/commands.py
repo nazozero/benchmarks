@@ -5,6 +5,7 @@ import time
 
 from .harness import case, eventually
 from .wire import ReplyError, eq
+from .negative import timed_expiry
 
 
 def scenario(name, *checks):
@@ -355,9 +356,7 @@ def expiry(t):
     c.check("TTL k", -1)
     start = time.monotonic()
     c.check("SET k v PX 150", ok)
-    c.check("GET k", b"v")
-    eventually(lambda: c("GET", "k") is None)
-    eq(time.monotonic() - start >= 0.13, True)
+    timed_expiry(lambda: c("GET", "k"), b"v", start, 0.15)
     c.check("PTTL k", -2)
     c.check("SET k new NX", ok)
     c.check("TTL k", -1)
@@ -398,6 +397,26 @@ def member_ttl(prefix, token, setup):
         eq(call("PEXPIRETIME"), [when * 1000 + 7, -2])
         eq(call("PERSIST"), [1, -2])
         eq(call("TTL"), [-1, -2])
+        reader = t.client()
+        if prefix == "H":
+            c.check("HSET k other kept", 1)
+            def read():
+                return reader("HGET", "k", "x")
+        else:
+            c.check("SADD k other", 1)
+            def read():
+                value = reader("SISMEMBER", "k", "x")
+                eq(value in (0, 1), True)
+                return b"value" if value else None
+        start = time.monotonic()
+        eq(call("PEXPIRE", 200), [1, -2])
+        elapsed = timed_expiry(read, b"value", start, 0.2)
+        eq(call("PTTL"), [-2, -2])
+        if prefix == "H":
+            reader.check("HGETALL k", [b"other", b"kept"])
+        else:
+            reader.check("SMEMBERS k", [b"other"])
+        return {"elapsed_seconds": elapsed}
 
 
 member_ttl("H", "FIELDS", "HSET k x value")

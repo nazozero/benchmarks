@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 from .features import verify_loaded
-from .harness import case, eventually, free_port, owns_port
+from .harness import Unverified, case, eventually, free_port, owns_port
 from .wire import Client, ReplyError
 
 
@@ -83,8 +83,11 @@ class Node:
 
             def ready():
                 if self.proc.poll() is not None:
+                    details = log.read_text(errors="replace")
+                    if "--aof needs io_uring" in details:
+                        raise Unverified("AOF requires io_uring on this host")
                     raise RuntimeError(
-                        f"{self.name} startup rejected: " + log.read_text(errors="replace")[-300:]
+                        f"{self.name} startup rejected: " + details[-300:]
                     )
                 return owns_port(self.proc.pid, self.port)
 
@@ -106,8 +109,9 @@ class Node:
 
     def stop(self, crash=False):
         p = self.proc
-        for c in self.clients:
-            c.close()
+        if not crash:
+            for c in self.clients:
+                c.close()
         if p is None or p.poll() is not None:
             if crash:
                 raise RuntimeError("server exited before crash point")
@@ -122,6 +126,9 @@ class Node:
             p.wait(timeout=3)
         except ProcessLookupError:
             p.wait()
+        if crash:
+            for c in self.clients:
+                c.close()
         if crash and p.returncode != -signal.SIGKILL:
             raise AssertionError("wrong crash signal")
 

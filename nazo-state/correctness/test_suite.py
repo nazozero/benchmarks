@@ -135,16 +135,20 @@ class SuiteTests(unittest.TestCase):
 
         run = CASES["blocking.timeout-blpop"][0]
         w = Mock()
-        t = SimpleNamespace(client=lambda: w)
-        for elapsed, reply in ((0.24, None), (0.01, None), (1.5, None), (0.24, [])):
+        t = SimpleNamespace(client=lambda: w, db=Mock())
+        w.recv.return_value = None
+        with patch("correctness.blocking.time.monotonic", side_effect=[0, .08, 1, 1.24, 2, 2.45]):
+            samples = run(t)["samples"]
+        self.assertEqual([s["requested_ms"] for s in samples], [80, 200, 450])
+        self.assertAlmostEqual(samples[1]["observed_ms"], 240)
+        self.assertEqual(w.check.call_count, 3)
+        w.check.assert_called_with("PING", b"PONG")
+        t.db.check.assert_called_with("LPOP k", b"after")
+        for elapsed, reply in ((0.01, None), (1.5, None), (0.08, [])):
             w.recv.return_value = reply
             with patch("correctness.blocking.time.monotonic", side_effect=[0, elapsed]):
-                if elapsed == 0.24 and reply is None:
-                    self.assertEqual(run(t)["elapsed_seconds"], elapsed)
-                else:
-                    with self.assertRaises(AssertionError):
-                        run(t)
-        w.check.assert_called_once_with("PING", b"PONG")
+                with self.assertRaises(AssertionError):
+                    run(t)
 
     def test_backlog_claim_shapes(self):
         from .endurance.stream import claim_page

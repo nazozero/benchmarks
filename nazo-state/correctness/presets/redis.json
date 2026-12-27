@@ -49,6 +49,18 @@
       ]
     },
     "barriers": {
+      "always": {
+        "send": [
+          "WAITAOF",
+          "1",
+          "0",
+          "4000"
+        ],
+        "expect": [
+          1,
+          0
+        ]
+      },
       "everysec": {
         "send": [
           "WAITAOF",

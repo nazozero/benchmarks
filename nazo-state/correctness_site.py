@@ -90,6 +90,134 @@ def matrix(public):
     return ["Case", *map(display, names)], rows, statuses, counts, binaries
 
 
+def behavior(html, rows):
+    start = html.index('<h3><span data-en="Behavioral assertions">')
+    if not any(r[0].startswith("negative.") for r in rows):
+        return html[start : html.index("</ul>", start) + 5]
+    items = [
+        (
+            "负向检查使用预先列出的公开指令。参数缺失、错误类型、溢出和互斥选项须返回对应类别的错误。另一条连接检查原值、目标键和剩余 TTL，原连接随后执行 PING 和正常读写。只通过拒绝检查不能证明指令完整可用。",
+            "Negative checks use a fixed list of public commands. Missing arguments, wrong types, overflow and conflicting options require specific error categories. A second connection checks values, destinations and remaining TTL. The original connection must still respond and accept valid writes. Rejection alone does not establish full support.",
+        ),
+        (
+            "按单调时钟记录实际过期。要求到期前最后 25 ms 内仍有存活样本，最多允许提前 5 ms。超过截止时间 150 ms 仍能读到值判失败。因调度缺少关键采样时记为未验证。",
+            "Expiry uses a monotonic clock. A live sample is required within the last 25 ms. Expiration more than 5 ms early or a value readable over 150 ms late fails. Missing critical samples are unverified.",
+        ),
+        (
+            "阻塞命令依次请求 80、200、450 ms 超时。空回复允许提前 5 ms、推迟 250 ms，随后检查连接和新写入。另测等待者注册、唤醒次序与 300 秒慢订阅。",
+            "Blocking requests use 80, 200 and 450 ms timeouts. Null replies allow 5 ms early and 250 ms late. The connection and subsequent writes are checked separately from waiter registration, wake order and the 300-second slow subscriber.",
+        ),
+        (
+            "事务区分 WATCH 冲突、DISCARD、执行期单条失败和未提交时进程退出。连续 16 笔事务的两份写入和计数必须构成同一前缀。异步模式无同步确认时，合法短前缀记未验证。",
+            "Transactions distinguish WATCH conflicts, DISCARD, individual execution errors and process death before EXEC. Two values and a counter must match one prefix of 16 transactions. An incomplete valid prefix without sync in asynchronous modes is unverified.",
+        ),
+        (
+            "恢复检查在私有目录内终止服务进程，验证停机期间过期、原到期时间、删除和再次重启。需要同步保证的异步场景须有明确的同步确认。进程终止保留操作系统缓存，不能模拟物理掉电。",
+            "Recovery checks kill a private server process and verify expiration during downtime, original deadlines, deletes and repeated restarts. Asynchronous cases requiring durability need an explicit sync acknowledgement. Process death preserves OS caches and does not simulate power loss.",
+        ),
+        (
+            "TLS 1.3 分别验证 X25519 和 X25519MLKEM768 的协商、证书、二进制读写，以及错误主机名、不受信证书和明文连接的拒绝行为。",
+            "TLS 1.3 checks X25519 and X25519MLKEM768 negotiation, certificates, binary I/O and rejection of hostname mismatch, untrusted certificates and plaintext.",
+        ),
+    ]
+    return (
+        html[start : html.index('<li><span lang="zh-CN"><b>阻塞', start)]
+        + "".join("<li>" + bi(*item) + "</li>" for item in items)
+        + "</ul>"
+    )
+
+
+def boundaries(folder, rows):
+    groups = [
+        ("negative.", "负向测试", "Negative cases"),
+        ("negative.arity-", "参数数量", "Argument count"),
+        ("negative.type-", "错误类型", "Wrong type"),
+        (
+            "blocking. concurrent. command.expiry command.h-expiry command.s-expiry negative.expiry- negative.watch-",
+            "时序与并发",
+            "Timing and concurrency",
+        ),
+        ("storage.", "持久化与恢复", "Persistence and recovery"),
+        ("storage.crash-", "进程崩溃", "Process crashes"),
+        (
+            "storage.fault- storage.torn-tail",
+            "写入故障和日志截断",
+            "Write faults and truncated logs",
+        ),
+    ]
+
+    def count(group):
+        return sum(r[0].startswith(tuple(group.split())) for r in rows)
+
+    if not count("negative."):
+        return
+    index = folder / "index.html"
+    index.write_text(
+        index.read_text().replace(
+            '<a href="#cases">',
+            '<a href="#negative">'
+            + bi("边界与恢复", "Boundaries and recovery")
+            + '</a><a href="#cases">',
+            1,
+        )
+    )
+    cards = []
+    for i, zh, en in [
+        (
+            0,
+            "检查拒绝原因、异常后的数据和连接复用。参数数量与错类型分别列出。",
+            "Checks rejection reasons, state and connection reuse. Arity and wrong type have separate filters.",
+        ),
+        (
+            3,
+            "核对过期前后读数、阻塞超时、唤醒顺序与并发历史。",
+            "Checks reads around expiry, blocking deadlines, wake order and concurrent histories.",
+        ),
+        (
+            4,
+            "核对事务原子性、离线过期、重启后再写入和故障恢复。",
+            "Checks transaction atomicity, offline expiry, writes after restart and fault recovery.",
+        ),
+    ]:
+        group, title, label = groups[i]
+        cards.append(
+            "<article><small>"
+            + bi(title, label)
+            + "</small><h3>"
+            + bi(f"{count(group)} 项", f"{count(group)} cases")
+            + "</h3><p>"
+            + bi(zh, en)
+            + "</p></article>"
+        )
+    specific = [r[0] for r in rows if r[0].startswith("negative.")
+                and not r[0].startswith(("negative.arity-", "negative.type-"))]
+    if specific:
+        groups.insert(1, (" ".join(specific), "参数边界与状态", "Values and state"))
+    options = "".join(
+        f'<option value="{key}" data-en="{en}">{zh}</option>'
+        for key, zh, en in groups
+        if count(key)
+    )
+    cases = (folder / "cases.html").read_text()
+    controls = cases[cases.index('<div class="filter">') :].replace(
+        '<input type="search"', '<label>' + bi("检查类别", "Case group")
+        + ' <select id="family">' + options + '</select></label><input type="search"', 1
+    )
+    (folder / "negative.html").write_text(
+        '<section data-page="negative"><h2>'
+        + bi("边界与恢复", "Boundaries and recovery")
+        + '</h2><div class="steps">'
+        + "".join(cards)
+        + "</div><p>"
+        + bi(
+            "各分类可能重叠。先选类别，再按用例名、服务和状态筛选。每格与逐项对照使用同一份核验数据。",
+            "Categories may overlap. Choose a group, then filter by case, server and status. Each cell uses the same verified matrix.",
+        )
+        + "</p>"
+        + controls
+    )
+
+
 def render(folder, checked):
     public = folder / "public"
     header, rows, statuses, counts, binaries = matrix(public)
@@ -168,6 +296,7 @@ def render(folder, checked):
         .replace("../cases.csv", "public/report/cases.csv")
         .replace('id="matrix"', 'id="matrix" data-verified')
     )
+    boundaries(folder, rows)
     (folder / "results.html").write_text(
         '<section data-page="results"><h2>'
         + bi("用例结果", "Case results")
@@ -222,12 +351,7 @@ def render(folder, checked):
             "Each case uses isolated processes and temporary storage. Scripting is included. The collection test checks binary values, deletion and tie order after two restarts.",
         )
         + "</p>"
-        + html[
-            html.index('<h3><span data-en="Behavioral assertions">') : html.index(
-                "</ul>"
-            )
-            + 5
-        ]
+        + behavior(html, rows)
         + "</section>"
     )
     (folder / "notes.html").write_text(

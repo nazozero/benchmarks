@@ -15,6 +15,7 @@ from . import (  # noqa: F401
     commands,
     concurrency,
     extensions,
+    negative,
     oracles,
     pubsub,
     remaining,
@@ -136,6 +137,8 @@ def command_status(cmd, relevant):
             else "UNTESTED"
         )
     if all(r["status"] == "PASS" for r in active):
+        if all(r.get("name", "").startswith("negative.") for r in active):
+            return "PARTIAL"
         return "PASS"
     if any(r["status"] == "PASS" for r in reached):
         return "PARTIAL"

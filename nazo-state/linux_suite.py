@@ -1,7 +1,6 @@
 """Resolve Linux presets once, then run the public correctness comparison."""
 
 import argparse
-import json
 import os
 import subprocess
 import sys
@@ -93,44 +92,6 @@ def compare(out, names):
         )
 
 
-def supplemental(root, services):
-    """Keep follow-up scopes separate from the common matrix."""
-    out = root / "followup"
-    names = []
-    for name, engine in services.items():
-        if name not in ("redis", "valkey", "nazo", "kividb"):
-            continue
-        out.mkdir(exist_ok=True)
-        spec = json.loads(
-            (
-                Path(__file__).parent / "correctness/presets" / (name + ".json")
-            ).read_bytes()
-        )
-        barriers = spec["storage"]["barriers"]
-        barriers["always"] = barriers["everysec"]
-        profile = out / (name + ".json")
-        profile.write_text(json.dumps(spec))
-        cmd = invocation(name, engine, out)
-        if "--profile" in cmd:
-            i = cmd.index("--profile")
-            del cmd[i : i + 2]
-        i = cmd.index("--")
-        cmd[i:i] = [
-            "--profile",
-            str(profile),
-            "--only",
-            "tls.",
-            "--only",
-            "storage.basic-synced-always",
-            "--only",
-            "storage.crash-synced-always",
-        ]
-        subprocess.run(cmd, check=True)
-        names.append(name)
-    if names:
-        compare(out, names)
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
@@ -151,4 +112,3 @@ if __name__ == "__main__":
         if failures:
             raise SystemExit("incomplete: " + ", ".join(failures))
         compare(opts.root, services)
-        supplemental(opts.root, services)

@@ -117,7 +117,7 @@ python -m correctness.vector review a.json b.json
 
 ## Linux 自动正确性验证
 
-在独立的 Debian 12 x86-64 测试环境中以 root 身份执行 `bash run-correctness.sh runs/check01`。自动安装构建依赖，解析官方发行包、模块与运行时，启动隔离实例，运行含脚本的公开用例并生成带时间戳的八库对照。具有相应配置的库额外执行同步屏障与 TLS 复核，独立封存。系统不支持混合密钥组时自动构建独立的 OpenSSL 3.5.10 客户端。加 `--prepare-only` 仅准备环境，或用 `--preset redis valkey` 选择部分服务。无需 Docker 守护进程。Valkey 从官方镜像提取模块与配套库，仅调整独立副本的 ELF 加载路径。Garnet 使用匹配的 .NET 与 RandomAccess 存储。nazo-state 通过官方 PGO 入口构建 main 全特性版。首次解析的版本缓存在 `${XDG_CACHE_HOME:-$HOME/.cache}/resp-official`，需要新版本时指定新的 XDG_CACHE_HOME。安装失败单独报告，不计作不支持。
+在独立的 Debian 12 x86-64 测试环境中以 root 身份执行 `bash run-correctness.sh runs/check01`。自动安装构建依赖，解析官方发行包、模块与运行时，启动隔离实例，运行含脚本的公开用例并生成带时间戳的八库对照。同一矩阵包含负向测试、时序、进程恢复、显式同步和 TLS 检查。可用 `negative.`、`blocking.`、`storage.` 筛选。系统不支持混合密钥组时自动构建独立的 OpenSSL 3.5.10 客户端。加 `--prepare-only` 仅准备环境，或用 `--preset redis valkey` 选择部分服务。无需 Docker 守护进程。Valkey 从官方镜像提取模块与配套库，仅调整独立副本的 ELF 加载路径。Garnet 使用匹配的 .NET 与 RandomAccess 存储。nazo-state 通过官方 PGO 入口构建 main 全特性版。首次解析的版本缓存在 `${XDG_CACHE_HOME:-$HOME/.cache}/resp-official`，需要新版本时指定新的 XDG_CACHE_HOME。安装失败单独报告，不计作不支持。
 
 ## Linux 向量矩阵
 

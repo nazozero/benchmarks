@@ -292,7 +292,18 @@ python3 -B -m correctness --engine nazo --out runs/hour --only soak. --soak-seco
   每帧 4104 字节，按序列号生成并在两端逐字节核对，结束前排空。日志仅抽样记录发布请求。
   这是有界积压，不能据此推断无限积压、输出缓冲区溢出或持续数日的表现。
 
+### 负向测试、状态一致性与时序
+
+* `negative.arity-*` 依据预列的公开数据指令检查缺少必需参数。不会从 COMMAND 自动挑选管理操作。每项独立记录，未知命令不能作为有效拒绝。仅通过负向用例的指令最多记为 PARTIAL。
+* `negative.type-*` 使用语法正确的请求访问类型不匹配的键，要求 WRONGTYPE。溢出、无效分数、选项冲突、非法索引、Stream ID 和多键写入另有具体断言。另一条连接复核原值、目标、见证键和剩余 TTL。原连接须能继续执行 PING 和正常写入。
+* 条件写入失败、WATCH 冲突与 DISCARD 均检查不可见的写入。EXEC 中单条执行错误要求其前后合法操作仍生效。消费组检查重复建组、无效 ACK 与重复 ACK 后的待确认消息。
+* 阻塞超时依次请求 80、200、450 ms。以单调时钟测量，容差为提前 5 ms、延后 250 ms，随后检查新数据未被旧等待者取走。键、哈希字段和集合成员实际到期检查要求截止前 25 ms 内有存活样本，提前超过 5 ms 或迟至 150 ms 后仍可读判失败。无法获得关键采样记 UNVERIFIED。容差是本套件的观测标准。
+* 使用 `--only negative. --only blocking. --only storage.` 可独立复测。逐项原始请求、响应、时序和证据保存在私有目录。公开报告保留脱敏状态。测试覆盖列出的契约，不代表穷举所有指令组合。
+
 ### 落库、恢复和熔断
+
+* `storage.crash-prefix-*` 连续提交 16 笔事务，每笔更新两个键并递增一次计数。恢复后要求三者对应同一前缀。异步无同步保证时允许观察到合法短前缀，记录为未验证。
+* `storage.crash-transaction-*` 核对 DISCARD、执行期溢出、未 EXEC 时进程终止，以及恢复后再次写入并重启。`storage.crash-expiry-*` 在仍存活的短 TTL 键到期前终止进程，停机跨过截止时间，核对删除、覆盖、PERSIST、长期 TTL 和再次重启。always 依赖已确认写入，其他模式必须取得预设屏障确认。RDB 快照同时核对删除和溢出拒绝。
 
 * always、everysec、no 分别测试进程崩溃恢复。storage.basic-* 和 storage.crash-* 的普通用例均不追加同步。
   独立的 basic-synced-* 和 crash-synced-* 要求配置并成功执行显式同步，未配置时记 UNVERIFIED。
@@ -328,7 +339,7 @@ python3 -B -m correctness.endurance.stream --engine nazo --out runs/lag --soak-s
 
 ## TLS 1.3 互操作
 
-默认独立记录 tls.classic（X25519）、tls.hybrid（X25519MLKEM768）和 tls.mlkem（MLKEM768）。
+主矩阵分别记录 tls.classic（X25519）和 tls.hybrid（X25519MLKEM768）。
 建议测试机使用 OpenSSL 3.5+。每项仅向服务端提供一个组，核对实际协商组、协议版本、
 临时自签证书信任和 localhost 名称，精确比对 PING 和含 NUL、CRLF 的 SET/GET 回复。
 另测错误主机名、不信任证书和明文 PING。证书采用 ECDSA P-256，后量子范围限于密钥交换。

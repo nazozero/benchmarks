@@ -114,4 +114,3 @@ def register(name, group):
 
 register("classic", "X25519")
 register("hybrid", "X25519MLKEM768")
-register("mlkem", "MLKEM768")

@@ -40,6 +40,12 @@
       ]
     },
     "barriers": {
+      "always": {
+        "send": [
+          "NZSYNC"
+        ],
+        "expect": "OK"
+      },
       "no": {
         "send": [
           "NZSYNC"

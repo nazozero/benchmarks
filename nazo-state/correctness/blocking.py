@@ -39,21 +39,38 @@ wake(
 )
 
 
-def timeout(command, delay):
+def timeout(command):
     @case("blocking.timeout-" + command.split()[0].lower(), command.split()[0])
     def test(t):
         w = t.client()
         if command.startswith("XREADGROUP"):
             t.db.check("XGROUP CREATE k g 0 MKSTREAM", b"OK")
-        started = time.monotonic()
-        # Timeout is visible to the caller even if CLIENT LIST omits blocked flags.
-        w.send(*command.split())
-        eq(w.recv(), None)
-        elapsed = time.monotonic() - started
-        if not delay * 0.9 <= elapsed <= delay + 1:
-            raise AssertionError(f"timeout {elapsed} outside tolerance")
-        w.check("PING", b"PONG")
-        return {"elapsed_seconds": elapsed, "requested_seconds": delay}
+        samples = []
+        for ms in (80, 200, 450):
+            args = [str(ms / 1000) if x == "0.2" else str(ms) if x == "200" else x
+                    for x in command.split()]
+            started = time.monotonic()
+            w.send(*args)
+            eq(w.recv(), None)
+            elapsed = time.monotonic() - started
+            samples.append({"requested_ms": ms, "observed_ms": elapsed * 1000})
+            w.log("timeout", samples[-1])
+            w.check("PING", b"PONG")
+            if not ms - 5 <= elapsed * 1000 <= ms + 250:
+                raise AssertionError(f"timeout outside tolerance: {samples}")
+        # A timed-out list waiter must not consume a later write.
+        if command.startswith(("BL", "BR")):
+            t.db.check("RPUSH k after", 1)
+            t.db.check("LPOP k", b"after")
+        elif command.startswith("BZ"):
+            t.db.check("ZADD k 1 after", 1)
+            t.db.check("ZRANGE k 0 -1", [b"after"])
+        else:
+            t.db.check("XADD k 1-0 f after", b"1-0")
+            t.db.check("XRANGE k - +", [[b"1-0", [b"f", b"after"]]])
+            if command.startswith("XREADGROUP"):
+                eq(t.db("XPENDING", "k", "g")[0], 0)
+        return {"samples": samples}
 
 
 for cmd in (
@@ -67,7 +84,7 @@ for cmd in (
     "XREAD BLOCK 200 STREAMS k $",
     "XREADGROUP GROUP g a BLOCK 200 STREAMS k >",
 ):
-    timeout(cmd, 0.2)
+    timeout(cmd)
 
 
 @case("blocking.fifo", "BLPOP RPUSH")
@@ -154,8 +171,8 @@ wake(
     [[b"a", b"1"], [b"b", b"2"]],
     [("ZRANGE k 0 -1", [b"c"]), ("ZRANGE dst 0 -1 WITHSCORES", [b"a", b"1", b"b", b"2"])],
 )
-timeout("BZMOVE k dst MIN 0.2", 0.2)
-timeout("BLMOVEM k dst LEFT RIGHT 0.2 EXACTLY 2 BULK", 0.2)
+timeout("BZMOVE k dst MIN 0.2")
+timeout("BLMOVEM k dst LEFT RIGHT 0.2 EXACTLY 2 BULK")
 
 
 @case("blocking.exactly", "BLMOVEM")
