@@ -75,7 +75,7 @@ async function data(path,parse=text=>text){
  return cache.get(path)
 }
 function updateCount(){
- $('count').textContent=$('body').rows.length+' / 283'+say(' 项',' cases')
+ $('count').textContent=$('body').rows.length+' / '+$('matrix').dataset.total+say(' 项',' cases')
 }
 async function cases(){
  const q=$('q'),engine=$('engine'),status=$('status'),matrix=$('matrix');
@@ -83,10 +83,12 @@ async function cases(){
  matrix.setAttribute('aria-busy','true');
  const stop=loading(matrix,'正在加载逐项结果','Loading cases');
  try{
-   const csv=await data(new URL('cases.csv',root).href);
+   const [header,...rows]=matrix.hasAttribute('data-verified')
+     ? await data(new URL('correctness/matrix.json',root).href,JSON.parse)
+     : await data(new URL('cases.csv',root).href,csv=>csv.trim().split(/\r?\n/).map(line=>line.split(',')));
    if(!q.isConnected)return;
-   const [header,...rows]=csv.trim().split(/\r?\n/).map(line=>line.split(','));
-   if(header.length!==9||rows.length!==283||rows.some(r=>r.length!==header.length))throw Error('CSV');
+   if(header.length<2||!rows.length||rows.some(r=>r.length!==header.length))throw Error('CSV');
+   matrix.dataset.total=rows.length;
    header.slice(1).forEach((name,i)=>{
      engine.add(new Option(name,i+1));
      const th=document.createElement('th');th.textContent=name;$('head').append(th)

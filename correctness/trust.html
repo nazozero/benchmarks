@@ -1,6 +1,13 @@
 <section data-page="trust">
 <h2><span data-en="Trust evidence">可信证据</span></h2>
 <!-- verified -->
+<article class="seal">
+<h3 data-en="Run notes · 2026-12-27">运行说明 · 2026-12-27</h3>
+<p data-en="The public matrix includes scripting. Each case uses a fresh process or isolated group. The same Linux container hosted independent runs in parallel. Elapsed time is not a performance result.">公开矩阵包含脚本指令。每项使用独立进程或隔离的进程组，在同一 Linux 容器内分库并行。运行时长不作为性能指标。</p>
+<p><a href="https://github.com/nazozero/nazo-state/commit/51fd1bb5129d40ea760fdc64c3dfa831db6994ec">nazo-state · 51fd1bb</a> · <span data-en="All server features, upstream PGO P2 and LLD, single TLS-capable executable. Redis and Valkey each loaded four official modules. Valkey used the official bundle with private library paths. Garnet used .NET 10, RandomAccess storage and explicit cosine distance.">服务端全特性，采用官方 PGO P2 与 LLD 构建支持 TLS 的单一可执行文件。Redis 和 Valkey 各加载四个官方模块。Valkey 使用官方 Bundle 的独立库路径。Garnet 使用 .NET 10、RandomAccess 存储并明确指定余弦距离。</span></p>
+<p data-en="Dragonfly required io_uring for AOF. The container only allowed the epoll fallback, so its five AOF startup errors do not establish recovery failures. The TLS follow-up used OpenSSL 3.5.10 on the same four binaries with TLS profiles.">Dragonfly 的 AOF 要求 io_uring。此容器中服务回退到 epoll，五项 AOF 启动错误无法判定恢复行为。TLS 补测使用 OpenSSL 3.5.10，四个已配置 TLS 的服务与主测使用相同二进制文件。</p>
+<p data-en="Redis 8.12.2 returned the pre-update vector after restart in both Vector Sets recovery cases. Both corresponding Search cases passed. This observation is limited to the tested build, fixtures and storage modes.">Redis 8.12.2 的两项 Vector Sets 恢复检查均在重启后读到了更新前的向量。对应的两项 Search 恢复检查通过。该观察仅适用于本次构建、用例和持久化配置。</p>
+</article>
 <article class="seal pending"><span class="state muted" data-en="Historical report without timestamps">历史报告未取得可信时间戳</span>
 <p><span data-en="The eight-server archive predates timestamping. It remains available as historical data and will not be retroactively stamped.">此前的八库正确性验证未申请时间戳。保留原始统计供查阅，不事后补签。</span></p></article>
 <h3><span data-en="What gets verified">正式发布的核验流程</span></h3>

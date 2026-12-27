@@ -1,0 +1,7 @@
+case,nazo 51fd1bb5129d,redis 8.12.2,valkey docker.io/valkey/valkey-bundle:9.2.2,kividb v1.3.1
+inventory,PASS,PASS,PASS,PASS
+storage.basic-synced-always,PASS,PASS,PASS,PASS
+storage.crash-synced-always,PASS,PASS,PASS,PASS
+tls.classic,PASS,PASS,PASS,PASS
+tls.hybrid,PASS,FAIL,PASS,PASS
+tls.mlkem,FAIL,FAIL,FAIL,FAIL
