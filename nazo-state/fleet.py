@@ -396,6 +396,12 @@ def additional(cfg,plan,raw,journal=None):
     return results
 
 
+NATIVE_WAL = {
+    '039b44e8adfaf1c1b79825da8c20329a3b0d0b735a6d3c22c764064b26916968': 'v0.1.2',
+    'f4c87cde89c6b808262859bc5aad77a0879e83c7b90dbb1aea53eeb20a9c71a8': 'v0.2.0',
+}
+
+
 def analyze(plan,data,manifest,last):
     require(set(data)==set(MODES),'missing fleet mode')
     name,engine=next(iter(plan['engines'].items()))
@@ -433,9 +439,9 @@ def analyze(plan,data,manifest,last):
                         'wrong persistence policy or confirmation')
                 for when in ('config_before','config_after'):
                     require(row[when].get('appendonly')!='no','AOF disabled')
-                if engine.get('project')=='nazo' and engine['sha256']=='039b44e8adfaf1c1b79825da8c20329a3b0d0b735a6d3c22c764064b26916968':
-                    # v0.1.2 reports a constant Redis AOF flag even for its native WAL.
-                    require(engine['version']=='v0.1.2' and rec['confirmation']=='config' and
+                if engine.get('project')=='nazo' and engine['sha256'] in NATIVE_WAL:
+                    # Native WAL reports a constant Redis AOF flag even for its native WAL.
+                    require(engine['version']==NATIVE_WAL[engine['sha256']] and rec['confirmation']=='config' and
                             all(row[k].get('appendonly')=='yes' for k in ('config_before','config_after'))
                             and end['write_bytes']>start['write_bytes'],'native WAL unconfirmed')
                     info['persistence_engine']='native WAL'
