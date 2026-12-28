@@ -488,6 +488,17 @@ def stage(src, dst):
     return rows
 
 
+def compatible(original, plan):
+    fields = ("protocol","dataset","dim","count","metric","expected","ties","k","rounds",
+              "clients","repeats","stability_seconds","readiness","formal")
+    if "sources" in original:
+        fields += ("epochs","sources","ef_grid","target","min_ns","min_queries","mix","filter_stride")
+    require(all(original[k] == plan[k] for k in fields)
+            and all(original["environment"][k] == plan["environment"][k]
+                    for k in ("cpu","server","client","physical","kernel","filesystem")),
+            "incompatible vector comparison")
+
+
 def render(src, out):
     from html import escape
 
@@ -521,18 +532,37 @@ def render(src, out):
         dst = out / "vector"
         rows = stage(src / "vector", dst)
         plan = json.loads((dst / "plan.json").read_bytes())
+        latest = (src / "vector022").exists()
+        require(latest == (src/"arxiv022.zip").exists() == (out/"retest022").exists(),
+                "incomplete 0.2.2 evidence")
+        if latest:
+            new = out / "vector022"
+            added = stage(src / "vector022", new)
+            release = json.loads((new/"plan.json").read_bytes())
+            compatible(plan, release)
+            engine = json.loads((out/"retest022/plan.json").read_bytes())["engines"]["nazo"]
+            require(digest(new/"COMPLETE.json")=="c5f778f712c8447d2898b7808952a2501c54ee8d628d7da280a9fee753b41d3e"
+                    and release["servers"]["nazo"]["binary"]==engine["sha256"]
+                    and all(plan["jobs"][job]==spec for job,spec in release["jobs"].items()),
+                    "unexpected GloVe retest")
+            rows.extend(dict(row,name="nazo022",cpu=release["jobs"][row["job"]][1]) for row in added)
         if (dst / "SUBSET.json").exists():
             seal = json.loads((dst / "SUBSET.json").read_bytes())
             body += "<article class='seal'><h3>" + bi(
-                "七库结果 · 六库完成测量", "Seven services · six measured"
+                "原始批次 · 六库完成测量", "Original batch · six services measured"
             ) + "</h3><p>" + bi(
-                "KeyDB 在本次配置下不支持所测向量接口。原计划中的 nazo-state 0.2.0 在四档核数下均超过索引内存预算，未计分。延长索引就绪等待时间的修订仅适用于它。",
-                "KeyDB did not support the tested vector API in this configuration. The eighth service, nazo-state 0.2.0, exceeded its index memory budget at all four CPU tiers and has no score. Only its readiness timeout was extended."
+                "KeyDB 在本次配置下不支持所测向量接口。原计划中的 nazo-state 0.2.0 在四档核数下均超过索引内存预算，未计分。",
+                "KeyDB did not support the tested vector API in this configuration. The eighth service, nazo-state 0.2.0, exceeded its index memory budget at all four CPU tiers and has no score."
             ) + "</p><p>" + " · ".join(
                 escape(k + " " + v) for k, v in seal["versions"].items() if k != "nazo"
             ) + "</p><p>" + bi(
                 "SUBSET 时间戳对应七库结果封存时间。", "The SUBSET timestamp dates the sealing of these seven results."
             ) + "</p></article>"
+        if latest:
+            body += '<article class="seal"><h3>nazo-state 0.2.2</h3><p>' + bi(
+                "与原批次使用同规格独立实例。GloVe 的 1 核和 4 核在读取索引总量时超时，补测仅延长索引就绪等待，保留 8 核和 12 核结果。两组数据集均有七库实测。",
+                "Measured on a matching independent instance. After GloVe index-count timeouts at 1 and 4 cores, only the readiness wait was extended. The 8- and 12-core results were retained. Both datasets include seven measured services."
+            ) + '</p></article>'
         pipelined = plan["protocol"] == "resp-vector-v3"
         body += f"<p>{plan['count']:,} × {plan['dim']} · FP32 · Cosine · SHA-256</p><code>{plan['dataset']}</code>"
         import csv
@@ -541,8 +571,13 @@ def render(src, out):
 
         resources = []
         unsupported = set()
-        for job, item in records(dst):
-            name, cpu = plan["jobs"][job]
+        def series():
+            for job, item in records(dst):
+                yield *plan["jobs"][job], item
+            if latest:
+                for job, item in records(new):
+                    yield "nazo022", release["jobs"][job][1], item
+        for name, cpu, item in series():
             if item["status"] == "unsupported":
                 unsupported.add(name)
                 continue
@@ -564,7 +599,8 @@ def render(src, out):
         if unsupported and not (dst / "SUBSET.json").exists():
             body += "<p>" + bi("不支持 · ", "Unsupported · ") + escape(", ".join(sorted(unsupported))) + "</p>"
         for row in rows:
-            row["name"], row["cpu"] = plan["jobs"][row["job"]]
+            if row.get("name") != "nazo022":
+                row["name"], row["cpu"] = plan["jobs"][row["job"]]
         with (out / "vectors.csv").open("w", newline="", encoding="utf8") as stream:
             writer = csv.writer(stream)
             metrics = ("qps", "recall", "p50_us", "p95_us", "p99_us")
@@ -592,6 +628,8 @@ def render(src, out):
             + "</summary>"
             + ('<a download href="arxiv768.zip">arXiv 768 ZIP ↓</a> ' if supplement else "")
             + "".join(f'<a download href="vector/{f}">{f}</a> ' for f in files(dst))
+            + ('<h4>nazo-state 0.2.2</h4><a download href="arxiv022.zip">arXiv 768 ZIP ↓</a> '
+               + "".join(f'<a download href="vector022/{f}">{f}</a> ' for f in files(new)) if latest else "")
             + "</details>"
         )
     if supplement:
@@ -601,8 +639,8 @@ def render(src, out):
                 "Every arXiv measurement and A/A control lasts at least 3 seconds and executes at least 3,072 queries. Each read client repeats complete 384-query passes. Mixed cycles contain 380 queries and 20 writes. Writes do not count toward the query floor. Minima cover all 14 windows. Performance medians exclude controls."
             ) + "</p>"
         body += "<h3>arXiv · InstructorXL</h3><p>" + bi(
-            "独立实例与原测试同规格。12 个物理核心用于服务，另 12 个用于客户端。两个数据集单独展示。KeyDB 未提供所测向量接口。本轮不含 nazo-state。",
-            "Independent instance of the same specification. 12 physical cores each for the server and client. Datasets are shown separately. KeyDB lacked the tested API. This run excludes nazo-state."
+            "独立实例与原测试同规格。12 个物理核心用于服务，另 12 个用于客户端。两个数据集单独展示。KeyDB 未提供所测向量接口。",
+            "Independent instance of the same specification. 12 physical cores each for the server and client. Datasets are shown separately. KeyDB lacked the tested API."
         ) + "</p><p>" + bi(
             "50,000 条标题向量，独立分片提供 128 条校准查询和 384 条评测查询。默认 Top-10、Top-100 和 10% 过滤分开比较。首次构建校准 EF，达到 95% 即停止，否则取观测召回率最高的配置。三次构建各四轮，另有两轮 A/A。",
             "50,000 title vectors. A separate shard provides 128 calibration and 384 evaluation queries. Top-10, Top-100 and 10% filtering are separate. EF calibration on build one stops at 95% or uses the best observed recall. Four rounds per build plus two A/A controls overall."

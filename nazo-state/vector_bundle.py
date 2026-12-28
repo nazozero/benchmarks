@@ -24,26 +24,32 @@ def read(root, file):
     return json.loads((root/file).read_bytes())
 
 
-def check(root, base):
+def check(root, base, *, standalone=False):
     r=root/"extra"
     for name in ("plan.json","COMPLETE.json"):
         attest.verify_local(r/name)
     p=read(r,"plan.json")
     seal=read(r,"COMPLETE.json")
-    reuse=p["reuse"]
     require(p["protocol"] in ("resp-vector-extra-v1","resp-vector-extra-v2") and p["formal"]
             and p["signer"]==digest(r/"signer.pem")
             and p["sources"]==list(extra.HASHES)
-            and reuse["baseline"]==digest(base/"plan.json")
-            and reuse["seal"]==digest(base/"SUBSET.json")
             and seal["plan"]==digest(r/"plan.json")
             and int(attest.verify_time(r/"plan.json"))*1e9 <= seal["start"] <= seal["end"]
             < (int(attest.verify_time(r/"COMPLETE.json"))+1)*1e9, "invalid supplementary release")
-    report.verify(root/"glove",capability_only=True)
-    companion=read(root/"glove","plan.json")
-    require(companion["servers"]=={n:p["servers"][n] for n in reuse["full"]}
-            and set(reuse["reused"])==set(p["servers"])-set(reuse["full"])
-            and companion["dataset"]==extra.GLOVE,"capability coverage")
+    if standalone:
+        require(p["servers"]==read(base,"plan.json")["servers"]
+                and seal["files"].keys()=={f"12-nazo-build-{n}" for n in range(3)}
+                and digest(r/"COMPLETE.json")=="abb53d9ec4c4bfe1a22137d0b3549a360c070d91f9d53e8480b20c5947355c8c",
+                "unexpected standalone vector release")
+    else:
+        reuse=p["reuse"]
+        require(reuse["baseline"]==digest(base/"plan.json")
+                and reuse["seal"]==digest(base/"SUBSET.json"), "baseline mismatch")
+        report.verify(root/"glove",capability_only=True)
+        companion=read(root/"glove","plan.json")
+        require(companion["servers"]=={n:p["servers"][n] for n in reuse["full"]}
+                and set(reuse["reused"])==set(p["servers"])-set(reuse["full"])
+                and companion["dataset"]==extra.GLOVE,"capability coverage")
     for key,h in seal["files"].items():
         f=r/(key+".json")
         require(f.parent==r and digest(f)==h,"wrong build digest")
@@ -133,8 +139,22 @@ def stage(src,out):
     require(digest(archive) in (RELEASE,PREVIOUS),"changed vector archive")
     with TemporaryDirectory() as folder, ZipFile(archive) as z:
         z.extractall(folder)
-        check(Path(folder),out/"vector")
+        original,_=check(Path(folder),out/"vector")
         data=json.loads(z.read("summary.json"))
+    if (out/"vector022").exists():
+        part=src/"arxiv022.zip"
+        require(not part.is_symlink() and digest(part)=="fb8b95d277118e70e2a7976151365d234c11d4c17da3d22e5cfabd52077b5548",
+                "changed arXiv retest")
+        shutil.copyfile(part,out/part.name)
+        with TemporaryDirectory() as folder, ZipFile(out/part.name) as z:
+            z.extractall(folder)
+            plan,_=check(Path(folder),out/"vector022",standalone=True)
+            report.compatible(original,plan)
+            extra_data=json.loads(z.read("summary.json"))
+        for key in ("rows","resources","mixed"):
+            for item in extra_data[key]:
+                require(item["name"]=="nazo","unexpected arXiv service")
+                data[key].append(dict(item,name="nazo022"))
     with (out/"arxiv768.csv").open("w",encoding="utf8",newline="") as f:
         writer=csv.writer(f)
         writer.writerow(["service","workload","cpu","clients","ef","median_recall","minimum_recall",

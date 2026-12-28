@@ -452,7 +452,8 @@ def replay(src,dst):
         extra=None
         if (src.parent/'retest').exists():
             import retest
-            extra=retest.include(src.parent/'retest',dst.parent,latest['nazo'][0],rows)
+            extra={info[0]:retest.include(src.parent/folder,dst.parent,latest['nazo'][0],rows)
+                   for folder,info in retest.RELEASES.items() if (src.parent/folder).exists()}
         fleet.report(dst,{name:p for name,(p,_) in latest.items()},extra)
     return rows
 
@@ -559,8 +560,10 @@ def describe(out):
         evidence+=retest.describe(resp)
         evidence=evidence.replace('<h3>nazo ·','<h3>nazo-state 0.1.2 ·')
         replace(result,'data-en="Databases">数据库','data-en="Versions">参测版本')
-        replace(out/'index.html','9 servers','8 databases · 9 versions')
-        replace(out/'index.html','9 库实测','8 库 · 9 个版本')
-        for key,version in [('nazo','0.1.2'),('nazo020','0.2.0')]:
+        replace(out/'index.html',f'{services} servers',f'8 databases · {services} versions')
+        replace(out/'index.html',f'{services} 库实测',f'8 库 · {services} 个版本')
+        for key,version in [('nazo','0.1.2'),('nazo020','0.2.0'),('nazo022','0.2.2')]:
+            if key=='nazo022' and not (resp/'retest022').exists():
+                continue
             replace(resp/'analysis.html','<th>'+key+'</th>','<th>nazo-state '+version+'</th>')
     return evidence

@@ -1,4 +1,4 @@
-export const names = {__proto__:null,nazo:'NazoState', nazo020:'nazo-state 0.2.0', redis:'Redis', valkey:'Valkey', keydb:'KeyDB',
+export const names = {__proto__:null,nazo:'NazoState', nazo020:'nazo-state 0.2.0', nazo022:'nazo-state 0.2.2', redis:'Redis', valkey:'Valkey', keydb:'KeyDB',
   kividb:'KiviDB', kevy:'Kevy', dragonfly:'Dragonfly', garnet:'Garnet'};
 const format = n => n.toLocaleString('en-US',{maximumFractionDigits:2});
 const mean = values => values.length === 1 ? values[0] :
@@ -395,7 +395,7 @@ export function mount(section,memory){
     const peak=Math.max(...points.map(p=>p.x));
     for(const p of sorted){
       const tr=body.insertRow(),th=document.createElement('th');th.scope='row';th.textContent=names[p.db];
-      const version=document.createElement('small');version.textContent=(versions.has('nazo020')&&['nazo','nazo020'].includes(p.db)?'':p.version)+(p.threads?' · '+p.threads+say(' 线程',' threads'):'');
+      const version=document.createElement('small');version.textContent=(versions.has('nazo020')&&['nazo','nazo020','nazo022'].includes(p.db)?'':p.version)+(p.threads?' · '+p.threads+say(' 线程',' threads'):'');
       th.append(version);tr.append(th);tr.classList.toggle('front',p.front);
       columns.slice(1).forEach(([,get],i)=>{
         const td=tr.insertCell(),v=get(p);
@@ -422,14 +422,16 @@ export function mount(section,memory){
     }
     const change=find('[data-release-change]');
     if(change){
-      const previous=points.find(p=>p.db==='nazo'),current=points.find(p=>p.db==='nazo020');
+      const latest=versions.has('nazo022');
+      const previous=points.find(p=>p.db===(latest?'nazo020':'nazo'));
+      const current=points.find(p=>p.db===(latest?'nazo022':'nazo020'));
       change.hidden=!(previous&&current);
       if(!change.hidden){
         const delta=(value,base)=>{
           const pct=(value/base-1)*100;
           return (pct>0?'+':'')+format(pct)+'%';
         };
-        change.textContent='nazo-state 0.1.2 → 0.2.0 · '+say('吞吐量 ','Throughput ')+delta(current.x,previous.x)+
+        change.textContent=(latest?'nazo-state 0.2.0 → 0.2.2 · ':'nazo-state 0.1.2 → 0.2.0 · ')+say('吞吐量 ','Throughput ')+delta(current.x,previous.x)+
           ' · P50 '+delta(current.p50,previous.p50)+' · P99 '+delta(current.y,previous.y)+
           (mode==='everysec'?' · ack-after-write no':'');
       }

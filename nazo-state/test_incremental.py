@@ -313,7 +313,10 @@ class Replay(unittest.TestCase):
             rows=inc.replay(self.folder,folder)
             versions={r['db']:r['version'] for r in rows}
             self.assertEqual((versions['nazo'],versions['nazo020']),('v0.1.2','v0.2.0'))
-            self.assertEqual(len({(r['case'],r['db']) for r in rows}),44*9)
+            latest=(self.site/'resp/retest022').exists()
+            if latest:
+                self.assertEqual(versions['nazo022'],'v0.2.2')
+            self.assertEqual(len({(r['case'],r['db']) for r in rows}),44*(10 if latest else 9))
             hosts=json.loads((folder/'fleet.json').read_bytes())
             ack=json.loads((folder/'ack-no/result.json').read_bytes())
             self.assertEqual(hosts['nazo']['modes']['everysec'],ack['everysec'])

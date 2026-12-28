@@ -397,6 +397,7 @@ def additional(cfg,plan,raw,journal=None):
 
 
 NATIVE_WAL = {
+    '13d38aee6facddaaa887797af0b5c17b5e27214300b9426e078675c1bc35adb2': 'v0.2.2',
     '039b44e8adfaf1c1b79825da8c20329a3b0d0b735a6d3c22c764064b26916968': 'v0.1.2',
     'f4c87cde89c6b808262859bc5aad77a0879e83c7b90dbb1aea53eeb20a9c71a8': 'v0.2.0',
 }
@@ -491,8 +492,7 @@ def report(dst,plans,extra=None):
         old=output['nazo']
         old['original_everysec']=old['modes']['everysec']
         old['modes']=dict(old['modes'],everysec=json.loads((dst/'ack-no/result.json').read_bytes())['everysec'])
-        output['nazo020']=extra
-        output['nazo020']['version']='v0.2.0'
+        output.update(extra)
         for n,p in plans.items():
             output[n]['version']=p['engines'][n]['version']
     bench.write(dst/'fleet.json',output)
