@@ -153,7 +153,7 @@ def audit_window(r, plan, clients, round_no=None):
     require(recall == r["recall"], "incorrect recall")
 
 
-def verify(root, formal=True):
+def verify(root, formal=True, *, capability_only=False):
     plan = root / "plan.json"
     evidence_files(root)
     subset = (root / "SUBSET.json").exists()
@@ -401,7 +401,10 @@ def verify(root, formal=True):
     require(set(seen) == set(order), "missing jobs")
     if current:
         require(seen == order, "wrong execution order")
-    require(rows, "no measurements")
+    if capability_only:
+        require(seen and not rows and all(api is None for api in apis.values()), "unexpected measurements")
+    else:
+        require(rows, "no measurements")
     # Compare only like-for-like concurrency steps for the same build series.
     previous = {}
     for row in sorted(rows, key=lambda r: r["clients"]):
@@ -486,7 +489,7 @@ def render(src, out):
     heading = '<section data-page="vectors"><h2>' + bi("向量检索", "Vector retrieval") + "</h2>"
     body = ""
     body += (
-        "<p>"
+        "<p>GloVe · "
         + bi(
             "按相同核数和并发比较 Recall@10、QPS 与 P99。每项独立建索引 3 次，每次 4 轮，另做两次 A/A 对照。每轮 384 条留出查询各重复 8 次。",
             "Compare Recall@10, QPS and P99 at equal core and concurrency budgets. Each point uses three fresh builds of four rounds and two A/A controls. Each round repeats 384 held-out queries eight times.",
@@ -564,10 +567,14 @@ def render(src, out):
                                  max(r["targets"], default=""), *(n for m in metrics for n in r[m]),
                                  *(r[k] for k in extra)])
         shutil.copyfile(Path(__file__).with_name("vectors.js"), out / "vectors.js")
+        supplement = {}
+        if (src / "arxiv768.zip").exists():
+            import vector_bundle
+            supplement["arxiv"] = vector_bundle.stage(src, out)
         intro = body
         body = Path(__file__).with_name("vectors.html").read_text(encoding="utf8")
         body += '<script type="application/json">' + json.dumps(
-            dict(rows=rows, resources=resources, count=plan["count"], dim=plan["dim"]),
+            dict(rows=rows, resources=resources, count=plan["count"], dim=plan["dim"], **supplement),
             allow_nan=False, separators=(",", ":")
         ).replace("<", r"\u003c") + "</script>"
         body += "<details><summary>" + bi("测试范围与数据集", "Coverage and dataset") + "</summary>" + intro + "</details>"
@@ -575,16 +582,25 @@ def render(src, out):
             "<details><summary>"
             + bi("签名与时间戳证据", "Signed evidence")
             + "</summary>"
+            + ('<a download href="arxiv768.zip">arXiv 768 ZIP ↓</a> ' if supplement else "")
             + "".join(f'<a download href="vector/{f}">{f}</a> ' for f in files(dst))
             + "</details>"
         )
+    if (src / "arxiv768.zip").exists():
+        body += "<h3>arXiv · InstructorXL</h3><p>" + bi(
+            "独立实例与原测试同规格。12 个物理核心用于服务，另 12 个用于客户端。两个数据集单独展示。KeyDB 未提供所测向量接口。本轮不含 nazo-state。",
+            "Independent instance of the same specification. 12 physical cores each for the server and client. Datasets are shown separately. KeyDB lacked the tested API. This run excludes nazo-state."
+        ) + "</p><p>" + bi(
+            "50,000 条标题向量，独立分片提供 128 条校准查询和 384 条评测查询。默认 Top-10、Top-100 和 10% 过滤分开比较。首次构建校准 EF，达到 95% 即停止，否则取观测召回率最高的配置。三次构建各四轮，另有两轮 A/A。",
+            "50,000 title vectors. A separate shard provides 128 calibration and 384 evaluation queries. Top-10, Top-100 and 10% filtering are separate. EF calibration on build one stops at 95% or uses the best observed recall. Four rounds per build plus two A/A controls overall."
+        ) + '</p><p><a href="https://huggingface.co/datasets/Qdrant/arxiv-titles-instructorxl-embeddings/tree/e68a591508e5b5971fff2c272bbd772cd6f6395b">Qdrant · arXiv titles ↗</a></p>'
     body += (
         "<h3>"
-        + bi("如何测量", "Method")
+        + bi("GloVe · 如何测量", "GloVe · Method")
         + "</h3><p>"
         + bi(
-            "使用 FP32 向量及余弦相似度，以穷举结果为参照。128 条校准查询与 384 条评测查询互不重叠。默认值与 EF 16、64、256 中所有支持的设置都要测量。只有 12 轮召回率都达到相应阈值，结果才进入对应的 90%、95% 或 99% 视图。",
-            "FP32 cosine with exhaustive ground truth. The 128 calibration queries and 384 evaluation queries are disjoint. Measure the default and every supported EF setting (16, 64, 256). Each 90%, 95% or 99% view requires that recall threshold in all 12 rounds.",
+            "使用 FP32 向量及余弦相似度，以穷举结果为参照。128 条校准查询与 384 条评测查询互不重叠。默认值与 EF 16、64、256 中所有支持的设置都要测量。筛选依据是 12 轮中最低的召回率。",
+            "FP32 cosine with exhaustive ground truth. The 128 calibration queries and 384 evaluation queries are disjoint. Measure the default and every supported EF setting (16, 64, 256). The recall filter uses the lowest recall across all 12 rounds.",
         )
         + "</p>"
     )

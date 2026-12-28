@@ -700,7 +700,7 @@ def main():
                 "baseline mismatch",
             )
         if full:
-            verify(root / "glove")
+            verify(root / "glove", capability_only=all(item["status"]=="unsupported" for _, item in vr.records(root / "glove")))
             p = json.loads((root / "glove/plan.json").read_bytes())
             require(
                 p["servers"] == {n: supplemental["servers"][n] for n in full},
@@ -783,7 +783,7 @@ def main():
         try:
             if full:
                 try:
-                    vr.run(root / "glove", glove, full, True)
+                    vr.run(root / "glove", glove, full, True, allow_capability=True)
                 except Exception as exc:
                     failures.append(str(exc))
                     print("GloVe incomplete", exc, flush=True)

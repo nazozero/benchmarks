@@ -678,7 +678,12 @@ def diagnostic_folder(root, job, epoch):
             raise
 
 
-def run(root, source, services, formal, retry=False):
+def run(root, source, services, formal, retry=False, *, allow_capability=False):
+    def check_results():
+        if allow_capability and all(item["status"] == "unsupported" for _, item in records(root)):
+            return verify(root, formal, capability_only=True)
+        return verify(root, formal)
+
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     key = root / "resume.pem"
     if not key.exists():
@@ -709,7 +714,7 @@ def run(root, source, services, formal, retry=False):
             private,
             formal,
         )
-        verify(root, formal)
+        check_results()
         return inputs
     start = root / "start"
     if not start.exists():
@@ -761,7 +766,7 @@ def run(root, source, services, formal, retry=False):
         private,
         formal,
     )
-    verify(root, formal)
+    check_results()
     return inputs
 
 
