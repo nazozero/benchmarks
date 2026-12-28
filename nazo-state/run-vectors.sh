@@ -27,4 +27,9 @@ if ! rustc --version >/dev/null 2>&1; then
     export RESP_VECTOR_RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
 fi
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-exec "$envdir/bin/python" -B "$here/vector_run.py" run "$@"
+driver=vector_run.py
+if [[ "${1:-}" == "--high-recall" ]]; then
+    shift
+    driver=vector_high.py
+fi
+exec "$envdir/bin/python" -B "$here/$driver" run "$@"

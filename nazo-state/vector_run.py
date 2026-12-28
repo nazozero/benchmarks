@@ -234,8 +234,9 @@ def validate_neighbors(train, queries, truth, indices, hits, ties):
     return recall_at_k(truth, *original, ties)
 
 
-def worker_init(port, gate, requests):
-    global connection, barrier, frames
+def worker_init(port, gate, requests, done=None):
+    global connection, barrier, frames, stop_pass
+    stop_pass = done
     connection = v.Client(port, "load", v.Silent(), 30)
     barrier, frames = gate, requests
 
@@ -253,19 +254,28 @@ def worker(candidate, indices, limits=None):
             connection.sock.sendall(frame)
             reply = connection.recv()
             samples.append((time.perf_counter_ns() - t, reply))
+        if limits and stop_pass is not None:
+            # Only the dedicated high-recall track partitions a complete pass.
+            # Every client must finish the same number of passes before stopping.
+            if barrier.wait(timeout=600) == 0:
+                stop_pass.value = time.perf_counter_ns() - start >= limits[0]
+            barrier.wait(timeout=600)
+            if stop_pass.value:
+                break
+            continue
         if not limits or (len(samples) >= limits[1] and time.perf_counter_ns()-start >= limits[0]):
             break
     return start, time.perf_counter_ns(), time.process_time_ns() - cpu, samples
 
 
-def window(pool, clients, index, candidate, order, train, q, truth, proc, ties=None, limits=None):
+def window(pool, clients, index, candidate, order, train, q, truth, proc, ties=None, limits=None, *, partition=False):
     cpu = measure.cpu(proc.pid)
     groups = [order[i::clients] for i in range(clients)]
-    if limits:
+    if limits and not partition:
         groups = [order[i:]+order[:i] for i in range(clients)]
         limits = limits[0], math.ceil(limits[1]/clients)
     tasks = [pool.submit(worker, candidate, g, limits) for g in groups]
-    results = [t.result(timeout=120) for t in tasks]
+    results = [t.result(timeout=660 if partition else 120) for t in tasks]
     cpu = measure.cpu(proc.pid) - cpu
     elapsed = max(r[1] for r in results) - min(r[0] for r in results)
     timings = []
@@ -289,7 +299,7 @@ def window(pool, clients, index, candidate, order, train, q, truth, proc, ties=N
         server_cores=cpu / elapsed,
         server_cpu_ns=cpu,
         workers=[list(r[:3]) for r in results],
-        **({"cycles":[len(r[3])//len(order) for r in results]} if limits else {}),
+        **({"cycles":[len(r[3])//len(g) for r,g in zip(results,groups)]} if limits else {}),
         pss_kib=measure.memory(proc.pid)["Pss"],
         elapsed_ns=elapsed,
         query_order=indices,
@@ -302,13 +312,13 @@ def window(pool, clients, index, candidate, order, train, q, truth, proc, ties=N
     )
 
 
-def pool_for(port, clients, requests):
+def pool_for(port, clients, requests, *, partition=False):
     ctx = mp.get_context("spawn")
     return ProcessPoolExecutor(
         clients,
         mp_context=ctx,
         initializer=worker_init,
-        initargs=(port, ctx.Barrier(clients), requests),
+        initargs=(port, ctx.Barrier(clients), requests, ctx.Value("b", False) if partition else None),
     )
 
 
@@ -565,11 +575,14 @@ def provision(specs, cache, offline):
     return prepared
 
 
+DEFAULT_SERVICES = ("nazo", "redis", "kividb", "dragonfly", "kevy")
+
+
 def engines(config, offline=False):
     if config is None:
         from linux_suite import servers
 
-        result = servers(list(auto.COMMANDS), offline)
+        result = servers(list(DEFAULT_SERVICES), offline)
         for engine in result.values():
             engine["module_hashes"] = {
                 p: h
@@ -590,17 +603,6 @@ def engines(config, offline=False):
     for name, engine in result.items():
         if specs and isinstance(specs[name], dict):
             engine["project"] = specs[name]["preset"]
-        project = engine["project"]
-        if project == "garnet":
-            engine["argv"].append("--enable-vector-set-preview")
-        if project == "valkey":
-            for path in [
-                Path("/usr/lib/valkey/libsearch.so"),
-                Path("/usr/local/lib/valkey/libsearch.so"),
-            ]:
-                if path.is_file():
-                    engine["argv"] += ["--loadmodule", str(path)]
-                    break
         argv = engine["argv"]
         engine["module_hashes"] = {
             argv[i + 1]: digest(argv[i + 1])

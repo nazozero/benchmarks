@@ -12,8 +12,8 @@ The supplement uses Qdrant arXiv InstructorXL part 00 (50,000 titles) and the fi
 
 Mixed traffic runs last on one connection. Each cycle alternates 38 searches with two writes ten times. Five vector swaps are undone in the second half. Hits are checked against the current permutation and the restored source is read back. The signed supplement is separate from the original GloVe report. Never publish the raw working directory.
 
-## Replaying the published seven-service supplement
+## Replaying the retained supplement
 
-Download the [arXiv archive](https://nazozero.github.io/benchmarks/resp/arxiv768.zip) and compare its SHA-256 with RELEASE in vector_bundle.py. Extract into a fresh work directory. Put the unsplit GloVe files, including SUBSET and readiness signatures and timestamp tokens, in seven/. Run the prepare and review commands above, omitting run. The GloVe companion has only KeyDB capability checks. Its four unsupported records contribute no performance rows.
+Download the [arXiv archive](https://nazozero.github.io/benchmarks/resp/arxiv768.zip) and compare its SHA-256 with FILTERED in vector_bundle.py. Extract into a fresh work directory. Put the original public GloVe plan, SUBSET, readiness and signature files and builds.zip in seven/. Run the prepare and review commands above, omitting run. The KeyDB capability companion has no performance rows. The separate 0.2.2 archive is available as arxiv022.zip.
 
-The first runner recorded an error when the capability-only companion had no numerical measurements. The original signed companion and supplementary results are unchanged. Review verifies the entire signed job order and distinguishes capability-only evidence from measurement reports. The supplement covers 42 query configurations and six mixed update series. Only five adapters completed native filtering. No scores are inferred for missing interfaces.
+Only the pinned historical release permits removing the complete Valkey and Garnet series. Individual build signatures identify the retained measurements. Signed manifests still name the original participants and contain their digests. The original timestamps do not sign a new filtered batch.

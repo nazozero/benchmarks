@@ -119,6 +119,12 @@ python -m correctness.vector review a.json b.json
 
 在独立的 Debian 12 x86-64 测试环境中以 root 身份执行 `bash run-correctness.sh runs/check01`。自动安装构建依赖，解析官方发行包、模块与运行时，启动隔离实例，运行含脚本的公开用例并生成带时间戳的八库对照。同一矩阵包含负向测试、时序、进程恢复、显式同步和 TLS 检查。可用 `negative.`、`blocking.`、`storage.` 筛选。系统不支持混合密钥组时自动构建独立的 OpenSSL 3.5.10 客户端。加 `--prepare-only` 仅准备环境，或用 `--preset redis valkey` 选择部分服务。无需 Docker 守护进程。Valkey 从官方镜像提取模块与配套库，仅调整独立副本的 ELF 加载路径。Garnet 使用匹配的 .NET 与 RandomAccess 存储。nazo-state 通过官方 PGO 入口构建 main 全特性版。首次解析的版本缓存在 `${XDG_CACHE_HOME:-$HOME/.cache}/resp-official`，需要新版本时指定新的 XDG_CACHE_HOME。安装失败单独报告，不计作不支持。
 
+## 百万级高召回率专项
+
+在独占 Linux 机器上执行 `bash run-vectors.sh --high-recall ./high01` 仅启动[高召回率专项](VECTOR_HIGH.md)。默认参测库为 nazo-state、Redis、KiviDB、Dragonfly、Kevy。目标为 Recall@10 ≥ 95%、99%、99.9%。重复使用同一目录可续测。用原始数据集和 `python3 -B vector_high.py review ./high01` 在本地复核。
+
+Valkey 和 Garnet 的向量索引构建表现不佳，耗时过长，因此停止这两库的向量性能测试。当前报告和下载包已移除两库的历史向量成绩。其他性能测试及正确性验证不受影响。
+
 ## Linux 向量矩阵
 
 在独占的 Linux 机器上准备 Python 3.11+、venv、OpenSSL 3 和服务端。执行以下命令会启动真实测试。重复使用同一输出目录可续测。
@@ -128,7 +134,7 @@ bash run-vectors.sh ./run01
 python3 vector_run.py review ./run01 --export ../website/resp/vector
 ```
 
-启动器在用户缓存中安装固定版本的 NumPy、h5py，默认自动准备上述八库，下载 [ANN-Benchmarks GloVe 100 angular](https://github.com/erikbern/ann-benchmarks) 并冻结文件摘要。复核导出也需要这两个 Python 包和相同数据文件。可用 `--data` 指向带 angular 属性和 train/test 数组的本地 HDF5，或用 `--services` 指定 JSON 映射。值支持预设名、含 {port} 的参数数组，或含 preset、url、sha256 的独立可执行文件描述。后者使用 HTTPS 下载并核对摘要，不解包、不替换系统软件。自定义命令须在前台仅监听 127.0.0.1，使用独立工作目录。自定义命令自行管理模块与运行时。仅使用可信来源的命令和程序。
+启动器在用户缓存中安装固定版本的 NumPy、h5py，默认自动准备上述五个向量服务，下载 [ANN-Benchmarks GloVe 100 angular](https://github.com/erikbern/ann-benchmarks) 并冻结文件摘要。复核导出也需要这两个 Python 包和相同数据文件。可用 `--data` 指向带 angular 属性和 train/test 数组的本地 HDF5，或用 `--services` 指定 JSON 映射。值支持预设名、含 {port} 的参数数组，或含 preset、url、sha256 的独立可执行文件描述。后者使用 HTTPS 下载并核对摘要，不解包、不替换系统软件。自定义命令须在前台仅监听 127.0.0.1，使用独立工作目录。自定义命令自行管理模块与运行时。仅使用可信来源的命令和程序。
 
 按物理核拆分客户端与服务端，1、4、8、16 和可用上限去重。并发 1、4、16、32 受客户端核心数限制。按 FT、VSIM、IDX 顺序选择首个支持的接口。精确计算 512 条 FP32 查询的余弦近邻。前 128 条校准默认参数及 EF 16、64、256，记录达标设置中 P99 最低的一档，正式测试覆盖所有支持的设置。余下 384 条每轮各重复 8 次，按轮次统一洗牌。独立建索引 3 次，每次 4 轮，第 3、9 轮另做 A/A。报告展示实际测得的参数点，95% 区间来自以建索引批次为单位的 2,000 次 bootstrap 重采样，不能代表跨机器差异。客户端峰值繁忙度超过 95% 时保留结果，不推断极限。建索引耗时取三次中位数，包含写入、索引总量检查和抽样可见性等待，内存为采样 PSS。最高档另测 300 秒单连接稳定性及支持 always 配置时的独立进程恢复。完整性检查见正确性套件 storage.vector-*，everysec 要求同步屏障。
 

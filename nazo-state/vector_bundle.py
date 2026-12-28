@@ -15,6 +15,7 @@ import vector_report as report
 
 # Pinned after replay against both original 768-dimensional source shards.
 PREVIOUS = "60800a410653cb98f0be1d033d3e520436a9980d60a1a028052e623d8a1efb7b"
+FILTERED = "03281191e1974dcc8a08cd518b18a963e1fd56119717389e0b46be541bd4b7a2"
 RELEASE = "16b72291e68d892b34dd4fbce43a80dd1b8a0684ade090b31ad429a8caf1bbb6"
 PUBLIC = ("plan.json","plan.sig","plan.tsr","COMPLETE.json","COMPLETE.sig",
           "COMPLETE.tsr","signer.pem","tsa.crt","tsa.pem")
@@ -24,7 +25,7 @@ def read(root, file):
     return json.loads((root/file).read_bytes())
 
 
-def check(root, base, *, standalone=False):
+def check(root, base, *, standalone=False, reduced=False):
     r=root/"extra"
     for name in ("plan.json","COMPLETE.json"):
         attest.verify_local(r/name)
@@ -51,6 +52,8 @@ def check(root, base, *, standalone=False):
                 and set(reuse["reused"])==set(p["servers"])-set(reuse["full"])
                 and companion["dataset"]==extra.GLOVE,"capability coverage")
     for key,h in seal["files"].items():
+        if reduced and p["jobs"][key.rsplit("-build-",1)[0]][0] in report.RETIRED:
+            continue
         f=r/(key+".json")
         require(f.parent==r and digest(f)==h,"wrong build digest")
         attest.verify_local(f)
@@ -136,10 +139,11 @@ def stage(src,out):
                     shutil.copyfileobj(chunk,stream)
     else:
         shutil.copyfile(source, archive)
-    require(digest(archive) in (RELEASE,PREVIOUS),"changed vector archive")
+    reduced=(out/"vector"/report.BUILDS).is_file()
+    require(digest(archive) in ((FILTERED,) if reduced else (RELEASE,PREVIOUS)),"changed vector archive")
     with TemporaryDirectory() as folder, ZipFile(archive) as z:
         z.extractall(folder)
-        original,_=check(Path(folder),out/"vector")
+        original,_=check(Path(folder),out/"vector",reduced=reduced)
         data=json.loads(z.read("summary.json"))
     if (out/"vector022").exists():
         part=src/"arxiv022.zip"

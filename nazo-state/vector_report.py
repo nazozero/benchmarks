@@ -19,9 +19,55 @@ RESULT = "results.jsonl.gz"
 LEGACY = "results.json.gz"
 
 
+RETIRED = {"valkey", "garnet"}
+BUILDS = "builds.zip"
+RETAINED_SHA = "4fc51d399cb1ac7fd588041983aea82da7ff8927cee31f24e961a60da21cb7a8"
+
+
+def retained(root):
+    """Replay the retained original signatures, never sign a modified batch."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from zipfile import ZipFile
+    plan = json.loads((root/"plan.json").read_bytes())
+    sha = digest(root/"plan.json")
+    require(digest(root/BUILDS) == RETAINED_SHA, "unrecognized checkpoint archive")
+    with ZipFile(root/BUILDS) as z, TemporaryDirectory() as temp:
+        tmp = Path(temp)
+        (tmp/"signer.pem").write_bytes((root/"signer.pem").read_bytes())
+        def read(key):
+            path = tmp/"build.json"
+            path.write_bytes(z.read(key+".json"))
+            path.with_suffix(".sig").write_bytes(z.read(key+".sig"))
+            attest.verify_local(path)
+            record = json.loads(path.read_bytes())
+            require(record["plan"] == sha and record["key"] == key, "wrong build")
+            return record["value"]
+
+        for job in plan["order"]:
+            if plan["jobs"][job][0] in RETIRED | {"nazo"}:
+                continue
+            base = read(job+"-build-0")
+            if base["status"] == "ok":
+                base.update(builds=[base["build"]], extra_probes=[])
+                for epoch in (1, 2):
+                    more = read(f"{job}-build-{epoch}")
+                    require(more["api"] == base["api"] and more["series"].keys() == base["series"].keys(),
+                            "inconsistent configuration")
+                    base["builds"].append(more["build"])
+                    base["extra_probes"].append(more["probes"])
+                    for ef, series in base["series"].items():
+                        for clients, samples in series.items():
+                            for group in ("rounds","controls"):
+                                samples[group].extend(more["series"][ef][clients][group])
+            yield job, base
+
+
 def records(root):
     """Limit evidence decoding to one server/tier at a time."""
-    if (root / RESULT).is_file():
+    if (root / BUILDS).is_file():
+        yield from retained(root)
+    elif (root / RESULT).is_file():
         require(not (root / LEGACY).exists(), "ambiguous vector evidence")
         with gzip.open(root / RESULT, "rb") as stream:
             for line in stream:
@@ -42,7 +88,7 @@ def evidence_files(root):
 
 
 def files(root):
-    return (*evidence_files(root), RESULT if (root / RESULT).is_file() else LEGACY)
+    return (*evidence_files(root), BUILDS if (root/BUILDS).exists() else RESULT if (root / RESULT).is_file() else LEGACY)
 
 
 def choose(probes):
@@ -106,12 +152,20 @@ def recall_at_k(expected, order, hits, ties):
 
 
 def audit_window(r, plan, clients, round_no=None):
-    indices = list(range(128)) if round_no is None else list(range(128, 512))
+    split = plan.get("calibration",128)
+    indices = list(range(split)) if round_no is None else list(range(split, plan.get("query_count",512)))
     if round_no is not None:
         indices *= plan.get("repeats", 1)
         random.Random(2026 + round_no).shuffle(indices)
     groups = [indices[w::clients] for w in range(clients)]
-    if round_no is not None and plan.get("min_ns"):
+    if round_no is not None and plan.get("partition"):
+        cycles = r["cycles"]
+        require(len(cycles)==clients and all(type(c) is int and c>0 for c in cycles)
+                and len(set(cycles))==1 and len(r["latency_ns"])>=plan["min_queries"]
+                and r["elapsed_ns"]>=plan["min_ns"] and all(b>a for a,b,_ in r["workers"]),
+                "incomplete shared pass")
+        groups = [g * cycles[0] for g in groups]
+    elif round_no is not None and plan.get("min_ns"):
         cycles = r["cycles"]
         require(len(cycles)==clients and all(type(c) is int and c>0 for c in cycles)
                 and sum(cycles)*len(indices)==len(r["latency_ns"])>=plan["min_queries"]
@@ -201,7 +255,11 @@ def verify(root, formal=True, *, capability_only=False):
             ),
             "invalid loader contract",
         )
-    require(current == (root / RESULT).is_file(), "unexpected evidence format")
+    reduced = (root/BUILDS).is_file()
+    if reduced:
+        require(subset and current and not (root/RESULT).exists() and not (root/LEGACY).exists()
+                and digest(root/BUILDS)==RETAINED_SHA, "invalid retained evidence")
+    require(current == (reduced or (root / RESULT).is_file()), "unexpected evidence format")
     require(
         type(p["count"]) is int
         and p["count"] >= 10
@@ -211,7 +269,7 @@ def verify(root, formal=True, *, capability_only=False):
         and (current or p["protocol"] == "resp-vector-v2")
         and p["signer"] == digest(root / "signer.pem")
         and m["plan"] == digest(plan)
-        and m["results"] == digest(root / (RESULT if current else LEGACY)),
+        and (reduced or m["results"] == digest(root / (RESULT if current else LEGACY))),
         "changed vector evidence",
     )
     if formal:
@@ -292,6 +350,8 @@ def verify(root, formal=True, *, capability_only=False):
         require(current and m["kind"] == "resp-vector-subset-v1"
                 and omitted == set(m["excluded"]) == set(a["failures"])
                 and len(omitted) == 4, "invalid subset")
+        if reduced:
+            omitted.update(j for j in order if p["jobs"][j][0] in RETIRED)
         order = [j for j in order if j not in omitted]
     rows, seen, apis = [], [], {}
     for job, item in records(root):
@@ -452,15 +512,15 @@ def publish_parts(src, dst, size=48 * 1024 * 1024):
             number += 1
 
 
-def restore_parts(src, dst):
+def restore_parts(src, dst, filename=RESULT):
     import shutil
 
-    parts = sorted(src.glob(RESULT + ".part*"))
-    require(parts and not (src / RESULT).exists() and not (src / LEGACY).exists(),
+    parts = sorted(src.glob(filename + ".part*"))
+    require(parts and not (src / filename).exists() and not (src / LEGACY).exists(),
             "ambiguous or absent split results")
-    with (dst / RESULT).open("xb") as output:
+    with (dst / filename).open("xb") as output:
         for i, part in enumerate(parts):
-            require(part.name == f"{RESULT}.part{i:04d}" and not part.is_symlink()
+            require(part.name == f"{filename}.part{i:04d}" and not part.is_symlink()
                     and part.is_file() and part.stat().st_size, "invalid result part")
             with part.open("rb") as stream:
                 shutil.copyfileobj(stream, output)
@@ -477,12 +537,15 @@ def stage(src, dst):
     with TemporaryDirectory(dir=dst.parent) as temp:
         tmp = Path(temp) / "vector"
         tmp.mkdir()
-        split = any(src.glob(RESULT + ".part*"))
+        filename = BUILDS if (src/(BUILDS+".part0000")).exists() else RESULT
+        split = any(src.glob(filename + ".part*"))
+        if filename == BUILDS:
+            require(not any(src.glob(RESULT+"*")), "mixed vector sources")
         for name in (evidence_files(src) if split else files(src)):
             require(not (src / name).is_symlink(), "unexpected link")
             shutil.copyfile(src / name, tmp / name)
         if split:
-            restore_parts(src, tmp)
+            restore_parts(src, tmp, filename)
         rows = verify(tmp)
         tmp.rename(dst)
     return rows
@@ -532,6 +595,7 @@ def render(src, out):
         dst = out / "vector"
         rows = stage(src / "vector", dst)
         plan = json.loads((dst / "plan.json").read_bytes())
+        reduced = (dst/BUILDS).exists()
         latest = (src / "vector022").exists()
         require(latest == (src/"arxiv022.zip").exists() == (out/"retest022").exists(),
                 "incomplete 0.2.2 evidence")
@@ -549,19 +613,24 @@ def render(src, out):
         if (dst / "SUBSET.json").exists():
             seal = json.loads((dst / "SUBSET.json").read_bytes())
             body += "<article class='seal'><h3>" + bi(
-                "原始批次 · 六库完成测量", "Original batch · six services measured"
+                "GloVe · 原始批次", "GloVe · original batch"
             ) + "</h3><p>" + bi(
                 "KeyDB 在本次配置下不支持所测向量接口。原计划中的 nazo-state 0.2.0 在四档核数下均超过索引内存预算，未计分。",
                 "KeyDB did not support the tested vector API in this configuration. The eighth service, nazo-state 0.2.0, exceeded its index memory budget at all four CPU tiers and has no score."
             ) + "</p><p>" + " · ".join(
-                escape(k + " " + v) for k, v in seal["versions"].items() if k != "nazo"
+                escape(k + " " + v) for k, v in seal["versions"].items() if k != "nazo" and not (reduced and k in RETIRED)
             ) + "</p><p>" + bi(
                 "SUBSET 时间戳对应七库结果封存时间。", "The SUBSET timestamp dates the sealing of these seven results."
             ) + "</p></article>"
+        if reduced:
+            body += "<p>" + bi(
+                "Valkey 和 Garnet 在本轮向量建索引中表现不佳，耗时过长，已停止向量评测并移除历史向量成绩。此决定仅涉及向量性能。保留项目按原始独立签名核验，原批次时间戳对应完整批次，非筛选后的文件。",
+                "Valkey and Garnet were discontinued for poor vector index build performance and excessive build time. Their historical vector scores were removed. Other tracks are unchanged. Retained builds use their original signatures. Batch timestamps cover the original batches, not the filtered files."
+            ) + "</p>"
         if latest:
             body += '<article class="seal"><h3>nazo-state 0.2.2</h3><p>' + bi(
-                "与原批次使用同规格独立实例。GloVe 的 1 核和 4 核在读取索引总量时超时，补测仅延长索引就绪等待，保留 8 核和 12 核结果。两组数据集均有七库实测。",
-                "Measured on a matching independent instance. After GloVe index-count timeouts at 1 and 4 cores, only the readiness wait was extended. The 8- and 12-core results were retained. Both datasets include seven measured services."
+                "与原批次使用同规格独立实例。GloVe 的 1 核和 4 核在读取索引总量时超时，补测仅延长索引就绪等待，保留 8 核和 12 核结果。",
+                "Measured on a matching independent instance. After GloVe index-count timeouts at 1 and 4 cores, only the readiness wait was extended. The 8- and 12-core results were retained."
             ) + '</p></article>'
         pipelined = plan["protocol"] == "resp-vector-v3"
         body += f"<p>{plan['count']:,} × {plan['dim']} · FP32 · Cosine · SHA-256</p><code>{plan['dataset']}</code>"
