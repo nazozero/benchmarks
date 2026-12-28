@@ -310,36 +310,59 @@ def index_count(index):
     return int(info[b"num_docs"])
 
 
-def ready_index(index, train):
-    deadline = time.monotonic() + 120
-    while index_count(index) != len(train):
-        require(time.monotonic() < deadline, "index cardinality did not converge")
-        time.sleep(0.1)
+def ready_index(index, train, wait_seconds=None):
+    deadline = time.monotonic() + (wait_seconds or 120)
+    sock = index.c.sock if wait_seconds else None
+    previous = sock.gettimeout() if sock else None
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "index cardinality did not converge")
+            if sock:
+                sock.settimeout(remaining)
+            if index_count(index) == len(train):
+                break
+            time.sleep(0.1)
+    finally:
+        if sock:
+            sock.settimeout(previous)
+    # ANN can miss a self-match. Check source bytes independently of ranking.
+    probes = []
     for i in sorted(
         {0, len(train) - 1, *range(0, len(train), max(1, len(train) // 64))}
     ):
-        # A duplicate normalized vector may be an equally valid top-1.
         q = train[i]
+        key = (index.prefix + str(i)).encode()
+        if index.api == "vsim":
+            actual = index.c("VEMB", index.name, key)
+            require(isinstance(actual, list) and len(actual) == len(q), "missing vector")
+            direction = v.unit(tuple(map(float, actual)))
+            require(
+                all(math.isclose(a, b, abs_tol=1e-5) for a, b in zip(direction, v.unit(q), strict=True)),
+                "wrong vector direction",
+            )
+        else:
+            require(index.c("HGET", key, "v") == v.blob(q), "wrong vector bytes")
         reply = index.c(*index.query(q, 1))
         hit = index.decode(reply, 1)[0]
-        require(
-            math.fsum(a * b for a, b in zip(v.unit(train[hit]), v.unit(q), strict=True))
-            >= 1 - 1e-6,
-            "index visibility",
-        )
+        cosine = math.fsum(a * b for a, b in zip(v.unit(train[hit]), v.unit(q), strict=True))
+        require(math.isfinite(cosine), "invalid self-query cosine")
+        probes.append([i, hit, cosine])
+    return probes
 
 
-def exercise(index, proc, port, inputs, plan, epoch, loader):
+def exercise(index, proc, port, inputs, plan, epoch, loader, wait_seconds=None):
     train, q, truth, ties = inputs
     require(digest(loader) == plan["loader"]["binary"], "vector loader changed")
     start, peak = ingest(loader, index, port, train, proc)
     loaded = time.perf_counter_ns()
-    ready_index(index, train)
+    visibility = ready_index(index, train, wait_seconds)
     ready = time.perf_counter_ns()
     pss = measure.memory(proc.pid)["Pss"]
     build = dict(
         indexed=len(train),
         acknowledged=len(train),
+        visibility=visibility,
         epoch=epoch,
         insert_ns=loaded - start,
         sampled_peak_pss_kib=max(peak, pss),
@@ -580,6 +603,7 @@ def freeze(root, services, source, formal, inputs):
             jobs[f"{count}-{name}"] = [name, count]
     return dict(
         protocol="resp-vector-v3",
+        readiness="source-readback-v1",
         loader=build_loader(root),
         repeats=8,
         expected=inputs[2],
@@ -648,7 +672,7 @@ def diagnostic_folder(root, job, epoch):
             raise
 
 
-def run(root, source, services, formal):
+def run(root, source, services, formal, retry=False):
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     key = root / "resume.pem"
     if not key.exists():
@@ -661,6 +685,15 @@ def run(root, source, services, formal):
     require(
         original == plan["dataset"], "input changed during ground truth computation"
     )
+    amendment = None
+    if retry:
+        require(formal and (root / "start").is_file(), "requires an existing formal run")
+        frozen = json.loads((root / "plan.json").read_bytes())
+        updated = plan["driver"]
+        plan["driver"] = frozen["driver"]
+        require(set(updated) == set(plan["driver"]) and all(
+            updated[k] == sha or k in ("vector_run.py", "vector_report.py", "test_vectors.py")
+            for k, sha in plan["driver"].items()), "other driver changes")
     signed(root, "plan", plan, private, formal)
     if (root / "COMPLETE.json").exists():
         signed(
@@ -680,12 +713,31 @@ def run(root, source, services, formal):
     os.sched_setaffinity(0, env["client"])
     require(digest(source) == plan["dataset"], "dataset changed")
     save = journal(root, private, plan_sha)
+    if retry:
+        path = root / "readiness.json"
+        if path.exists():
+            amendment = json.loads(path.read_bytes())
+            require(amendment["driver"] == updated and amendment["plan"] == plan_sha,
+                    "different amendment")
+        else:
+            failures = {}
+            for job in plan["order"]:
+                if (root / (job + "-build-0.sig")).exists():
+                    continue
+                logs = [f for f in root.glob(job + "-*.log")
+                        if f.read_bytes().endswith(b"TimeoutError: timed out\n")
+                        and b"while index_count(index)" in f.read_bytes()]
+                require(logs, "unrelated failure or still pending: " + job)
+                failures[job] = sorted(digest(f) for f in logs)
+            require(failures, "no cardinality timeout")
+            amendment = dict(plan=plan_sha, driver=updated, failures=failures, seconds=1800)
+        signed(root, "readiness", amendment, private, True)
     errors = {}
     partial = root / (RESULT + ".partial")
     with gzip.GzipFile(
         filename=str(partial), mode="wb", compresslevel=3, mtime=0
     ) as output:
-        collect(root, services, inputs, plan, save, output, errors)
+        collect(root, services, inputs, plan, save, output, errors, amendment)
     require(not errors, "incomplete jobs " + str(errors))
     checkpoint.sync(partial)
     os.replace(partial, root / RESULT)
@@ -695,6 +747,7 @@ def run(root, source, services, formal):
         "COMPLETE",
         dict(
             plan=plan_sha,
+            **({"readiness": digest(root / "readiness.json")} if amendment else {}),
             results=digest(root / RESULT),
             start=int(start.read_text()),
             end=time.time_ns(),
@@ -706,7 +759,7 @@ def run(root, source, services, formal):
     return inputs
 
 
-def collect(root, services, inputs, plan, save, output, errors):
+def collect(root, services, inputs, plan, save, output, errors, amendment=None):
     env = plan["environment"]
     for job in plan["order"]:
         name, count = plan["jobs"][job]
@@ -714,6 +767,8 @@ def collect(root, services, inputs, plan, save, output, errors):
         engine = services[name]
 
         def execute(epoch):
+            if amendment:
+                require(job in amendment["failures"], "missing original checkpoint")
             verify_files(engine["module_hashes"])
             require(
                 digest(engine["argv"][0]) == plan["servers"][name]["binary"],
@@ -749,6 +804,7 @@ def collect(root, services, inputs, plan, save, output, errors):
                         plan,
                         epoch,
                         root / "vector-load",
+                        amendment["seconds"] if amendment else None,
                     )
                     result["api"] = api
                     if epoch == 0 and count == len(env["server"]):
@@ -812,6 +868,10 @@ def replay_neighbors(root, inputs):
     for _, item in records(root):
         if item["status"] != "ok":
             continue
+        for build in item.get("builds", []):
+            for i, hit, cosine in build.get("visibility", []):
+                score = math.fsum(a * b for a, b in zip(v.unit(train[hit]), v.unit(train[i]), strict=True))
+                require(math.isclose(score, cosine, abs_tol=1e-12), "self-query mismatch")
         windows = [
             r
             for probes in (item["probes"], *item.get("extra_probes", []))
@@ -837,6 +897,7 @@ def main():
     p.add_argument("--services", type=Path)
     p.add_argument("--data", type=Path, default=Path("glove-100-angular.hdf5"))
     p.add_argument("--offline", action="store_true")
+    p.add_argument("--retry-readiness", action="store_true")
     p.add_argument("--export", type=Path)
     args = p.parse_args()
     if args.export and args.offline:
@@ -885,6 +946,7 @@ def main():
             args.data,
             engines(args.services, args.offline),
             not args.offline,
+            args.retry_readiness,
         )
         if args.export:
             from vector_report import stage

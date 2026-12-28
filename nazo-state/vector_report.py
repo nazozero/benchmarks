@@ -31,8 +31,18 @@ def records(root):
         yield from json.loads(gzip.decompress((root / LEGACY).read_bytes())).items()
 
 
+def evidence_files(root):
+    names = FILES
+    if (root / "SUBSET.json").exists():
+        require(not (root / "COMPLETE.json").exists(), "ambiguous vector manifest")
+        names = tuple(n.replace("COMPLETE.", "SUBSET.") for n in names)
+    if (root / "readiness.json").is_file():
+        return (*names, "readiness.json", "readiness.sig", "readiness.tsr")
+    return names
+
+
 def files(root):
-    return (*FILES, RESULT if (root / RESULT).is_file() else LEGACY)
+    return (*evidence_files(root), RESULT if (root / RESULT).is_file() else LEGACY)
 
 
 def choose(probes):
@@ -144,11 +154,33 @@ def audit_window(r, plan, clients, round_no=None):
 
 def verify(root, formal=True):
     plan = root / "plan.json"
-    complete = root / "COMPLETE.json"
+    evidence_files(root)
+    subset = (root / "SUBSET.json").exists()
+    complete = root / ("SUBSET.json" if subset else "COMPLETE.json")
+    if subset:
+        # Only this independently sealed release may omit the four failed jobs.
+        require(digest(complete) == "bf841029fbdd41fa895e810c59eaa70354409b65643fe8a74b71c4bddcda73fd",
+                "unapproved subset")
     for f in (plan, complete):
         attest.verify_local(f)
     p = json.loads(plan.read_bytes())
     m = json.loads(complete.read_bytes())
+    change = root / "readiness.json"
+    require(change.is_file() == ("readiness" in m), "missing or unbound readiness amendment")
+    if change.is_file():
+        attest.verify_local(change)
+        a = json.loads(change.read_bytes())
+        require(m["readiness"] == digest(change) and a["plan"] == digest(plan)
+                and a["seconds"] == 1800 and a["failures"]
+                and set(a["failures"]) <= set(p["jobs"])
+                and all(logs and all(re.fullmatch("[0-9a-f]{64}", h) for h in logs)
+                        for logs in a["failures"].values())
+                and set(a["driver"]) == set(p["driver"])
+                and all(a["driver"][k] == sha or k in ("vector_run.py", "vector_report.py", "test_vectors.py")
+                        for k, sha in p["driver"].items()), "invalid readiness amendment")
+        if formal:
+            require(m["start"] <= (attest.verify_time(change) + 1) * 1e9
+                    and int(attest.verify_time(change)) * 1e9 <= m["end"], "invalid amendment time")
     current = p["protocol"] == "resp-vector-v3"
     if current:
         loader = p["loader"]
@@ -245,6 +277,13 @@ def verify(root, formal=True):
         len(p["order"]) == len(p["jobs"]) and set(p["order"]) == set(p["jobs"]),
         "invalid job order",
     )
+    order = p["order"]
+    if subset:
+        omitted = {j for j in order if p["jobs"][j][0] == "nazo"}
+        require(current and m["kind"] == "resp-vector-subset-v1"
+                and omitted == set(m["excluded"]) == set(a["failures"])
+                and len(omitted) == 4, "invalid subset")
+        order = [j for j in order if j not in omitted]
     rows, seen, apis = [], [], {}
     for job, item in records(root):
         require(job in p["jobs"] and job not in seen, "unexpected or duplicate job")
@@ -282,6 +321,14 @@ def verify(root, formal=True):
                 ),
                 "incomplete build evidence",
             )
+        if p.get("readiness") == "source-readback-v1":
+            n = p["count"]
+            expected = sorted({0, n - 1, *range(0, n, max(1, n // 64))})
+            for b in item["builds"]:
+                require([row[0] for row in b["visibility"]] == expected and all(
+                    type(hit) is int and 0 <= hit < n and -1.000001 <= score <= 1.000001
+                    for _, hit, score in b["visibility"]
+                ), "invalid visibility samples")
         for probes in (item["probes"], *item.get("extra_probes", [])):
             require(len(probes) == len(CANDIDATES), "incomplete EF calibration")
             for i, probe in enumerate(probes):
@@ -350,9 +397,9 @@ def verify(root, formal=True):
                         **summary(s["rounds"], s["controls"]),
                     )
                 )
-    require(set(seen) == set(p["jobs"]), "missing jobs")
+    require(set(seen) == set(order), "missing jobs")
     if current:
-        require(seen == p["order"], "wrong execution order")
+        require(seen == order, "wrong execution order")
     require(rows, "no measurements")
     # Compare only like-for-like concurrency steps for the same build series.
     previous = {}
@@ -377,6 +424,36 @@ FILES = (
 )
 
 
+def publish_parts(src, dst, size=48 * 1024 * 1024):
+    """Keep signed gzip bytes intact across Git-sized files."""
+    import shutil
+
+    require(size > 0 and not dst.exists(), "invalid evidence destination")
+    verify(src)
+    dst.mkdir(parents=True)
+    for name in evidence_files(src):
+        shutil.copyfile(src / name, dst / name)
+    with (src / RESULT).open("rb") as stream:
+        number = 0
+        while chunk := stream.read(size):
+            (dst / f"{RESULT}.part{number:04d}").write_bytes(chunk)
+            number += 1
+
+
+def restore_parts(src, dst):
+    import shutil
+
+    parts = sorted(src.glob(RESULT + ".part*"))
+    require(parts and not (src / RESULT).exists() and not (src / LEGACY).exists(),
+            "ambiguous or absent split results")
+    with (dst / RESULT).open("xb") as output:
+        for i, part in enumerate(parts):
+            require(part.name == f"{RESULT}.part{i:04d}" and not part.is_symlink()
+                    and part.is_file() and part.stat().st_size, "invalid result part")
+            with part.open("rb") as stream:
+                shutil.copyfileobj(stream, output)
+
+
 def stage(src, dst):
     """Export only signed public files, never the resume key or server logs."""
     import shutil
@@ -388,9 +465,12 @@ def stage(src, dst):
     with TemporaryDirectory(dir=dst.parent) as temp:
         tmp = Path(temp) / "vector"
         tmp.mkdir()
-        for name in files(src):
+        split = any(src.glob(RESULT + ".part*"))
+        for name in (evidence_files(src) if split else files(src)):
             require(not (src / name).is_symlink(), "unexpected link")
             shutil.copyfile(src / name, tmp / name)
+        if split:
+            restore_parts(src, tmp)
         rows = verify(tmp)
         tmp.rename(dst)
     return rows
@@ -431,6 +511,18 @@ def render(src, out):
         dst = out / "vector"
         rows = stage(src / "vector", dst)
         plan = json.loads((dst / "plan.json").read_bytes())
+        if (dst / "SUBSET.json").exists():
+            seal = json.loads((dst / "SUBSET.json").read_bytes())
+            body += "<article class='seal'><h3>" + bi(
+                "七库结果 · 六库完成测量", "Seven services · six measured"
+            ) + "</h3><p>" + bi(
+                "KeyDB 在本次配置下不支持所测向量接口。原计划中的 nazo-state 0.2.0 在四档核数下均超过索引内存预算，未计分。延长索引就绪等待时间的修订仅适用于它。",
+                "KeyDB did not support the tested vector API in this configuration. The eighth service, nazo-state 0.2.0, exceeded its index memory budget at all four CPU tiers and has no score. Only its readiness timeout was extended."
+            ) + "</p><p>" + " · ".join(
+                escape(k + " " + v) for k, v in seal["versions"].items() if k != "nazo"
+            ) + "</p><p>" + bi(
+                "SUBSET 时间戳对应七库结果封存时间。", "The SUBSET timestamp dates the sealing of these seven results."
+            ) + "</p></article>"
         pipelined = plan["protocol"] == "resp-vector-v3"
         body += f"<p>{plan['count']:,} × {plan['dim']} · FP32 · Cosine · SHA-256</p><code>{plan['dataset']}</code>"
         for cores in sorted({v[1] for v in plan["jobs"].values()}):

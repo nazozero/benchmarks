@@ -195,7 +195,7 @@ class Checks(unittest.TestCase):
                 patch.object(run.v, "boundary"),
                 patch.object(run.v, "Index", return_value=idx),
                 patch.object(run, "ingest", return_value=(1, 23)) as loads,
-                patch.object(run, "ready_index") as ready,
+                patch.object(run, "ready_index", return_value=[]) as ready,
                 patch.object(run.measure, "memory", return_value={"Pss": 24}),
                 patch.object(
                     run, "pool_for", side_effect=lambda *a: nullcontext(None)
@@ -237,6 +237,41 @@ class Checks(unittest.TestCase):
                     self.assertTrue(all(len(r["order"]) == 3072 for r in rows))
                     self.assertEqual(series[clients]["controls"], [rows[2], rows[8]])
 
+    def test_subset_requires_pinned_manifest(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "SUBSET.json").write_text("{}")
+            self.assertIn("SUBSET.tsr", report.evidence_files(root))
+            with self.assertRaisesRegex(ValueError, "unapproved subset"):
+                report.verify(root, False)
+            (root / "COMPLETE.json").touch()
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                report.evidence_files(root)
+
+    def test_split_evidence(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            payload = gzip.compress(bytes(range(256)))
+            (root / report.RESULT).write_bytes(payload)
+            for name in report.FILES:
+                (root / name).write_bytes(b"fixture")
+            parts = root / "parts"
+            def check(folder):
+                if (folder / report.RESULT).read_bytes() != payload:
+                    raise ValueError("changed gzip")
+            with patch.object(report, "verify", side_effect=check):
+                report.publish_parts(root, parts, size=64)
+                report.stage(parts, root / "joined")
+                p = parts / (report.RESULT + ".part0001")
+                p.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "changed gzip"):
+                    report.stage(parts, root / "bad")
+                p.unlink()
+                with self.assertRaisesRegex(ValueError, "invalid result part"):
+                    report.stage(parts, root / "missing")
+                self.assertFalse((root / "bad").exists())
+
     def test_tie_credit(self):
         self.assertEqual(report.credit([1, 2], [1, 3], [1, [2, 3]]), 2)
         self.assertEqual(report.credit([1, 2], [2, 3], [1, [2, 3]]), 1)
@@ -251,6 +286,31 @@ class Checks(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "cosine order"):
                 run.replay_neighbors(root, ([(1, 0), (0, 1)], [(1, 0)], [[0, 1]], {}))
+
+    def test_readback_separates_ann_misses_from_missing_vectors(self):
+        from unittest.mock import MagicMock
+        docs = [(1., 0.), (0., 1.)]
+        for api in ("ft", "idx", "vsim"):
+            idx = MagicMock(api=api, prefix="vb:")
+            idx.decode.return_value = [1]
+            with unittest.mock.patch.object(run, "index_count", return_value=2):
+                idx.c.side_effect = [list(q) if api == "vsim" else vector.blob(q)
+                                     for doc in docs for q in (doc, doc)]
+                self.assertEqual(run.ready_index(idx, docs), [[0, 1, 0.], [1, 1, 1.]])
+                idx.c.side_effect = [list(docs[1]) if api == "vsim" else vector.blob(docs[1])]
+                with self.assertRaisesRegex(ValueError, "wrong vector"):
+                    run.ready_index(idx, docs)
+
+    def test_readiness_timeout_restored(self):
+        from unittest.mock import MagicMock, patch
+        idx = MagicMock()
+        idx.c.sock.gettimeout.return_value = 60
+        with patch.object(run, "index_count", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                run.ready_index(idx, [(1., 0.)], 1800)
+        calls = idx.c.sock.settimeout.call_args_list
+        self.assertTrue(1790 < calls[0].args[0] <= 1800)
+        self.assertEqual(calls[-1].args, (60,))
 
     def test_index_cardinality(self):
         from types import SimpleNamespace
