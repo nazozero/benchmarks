@@ -452,6 +452,7 @@ nav a{font-size:12px}
  background:var(--paper);border:1px solid var(--rule);border-radius:12px;box-shadow:none
 }
 [data-page=vectors] [data-engine]{--engine:light-dark(#606d83,#bbc5d6)}
+[data-page=vectors] [data-engine=nazo022]{--engine:light-dark(#5b792d,#b3cd76)}
 [data-page=vectors] [data-engine=redis]{--engine:light-dark(#bb5554,#ed8d86)}
 [data-page=vectors] [data-engine=kividb]{--engine:light-dark(#218777,#62c5af)}
 [data-page=vectors] [data-engine=dragonfly]{--engine:light-dark(#8068af,#bda1ea)}
