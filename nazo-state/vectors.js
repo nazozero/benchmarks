@@ -13,6 +13,7 @@ function add(parent,tag,text,cls){
 }
 
 export function mount(section){
+  const hidden=new Set();
   const find=s=>section.querySelector(s);
   const base=JSON.parse(find('script').textContent);
   let dataset=base, {rows,resources,count,dim}=base, kind='top10';
@@ -29,7 +30,7 @@ export function mount(section){
   find('.bench-picker').onclick=()=>dialog.showModal();
   find('[data-close]').onclick=()=>dialog.close();
 
-  const svg=find('svg'),tip=find('.bench-tip');
+  const svg=find('figure > svg'),tip=find('.bench-tip');
   let renderChart=()=>{};
   new ResizeObserver(()=>renderChart()).observe(svg);
   function button(parent,text,active,click){
@@ -45,10 +46,11 @@ export function mount(section){
   function draw(){
     const t=say;
     const extra=dataset!==base;
+    const longRun=extra&&rows[0].min_ns!=null;
     const recallLabel=kind==='top100'&&scene===0?'Recall@100':'Recall@10';
     find('[data-dataset]').textContent=fmt(count)+' × '+dim+' · FP32 · Cosine';
     find('.bench-export').href=extra?'arxiv768.csv':'vectors.csv';
-    find('.bench-legend span').textContent='QPS ↑ · '+recallLabel+' →';
+
     const titles=extra?[t('查询性能','Query performance'),t('索引构建','Index build'),t('混合更新','Mixed updates')]:[t('查询性能','Query performance'),t('索引构建','Index build'),t('稳定性','Stability'),t('恢复验证','Recovery check')];
     const views=find('[data-views]');
     views.replaceChildren();
@@ -94,9 +96,25 @@ export function mount(section){
         threshold.validity.valid && r.min_recall>=target && (ef==='all'||ef===(r.ef??'default')))
         .map(r=>({...r,qps:r.qps[0],recall:r.recall[0],low:r.qps[1],high:r.qps[2],
           p50:r.p50_us[0],p95:r.p95_us[0],p99:r.p99_us[0]})).sort((a,b)=>b.qps-a.qps||b.recall-a.recall);
+      const legend=find('.bench-legend');
+      legend.setAttribute('aria-label',t('引擎筛选','Engine filters'));
+      const focused=legend.contains(document.activeElement)?document.activeElement.dataset.engine:null;
+      legend.replaceChildren();
+      for(const name of [...new Set(points.map(p=>p.name))].sort()){
+        const key=add(legend,'button',names[name]||name);
+        key.dataset.engine=name;
+        key.setAttribute('aria-pressed',!hidden.has(name));
+        key.onclick=()=>{
+          if(hidden.has(name))hidden.delete(name);else hidden.add(name);
+          draw();
+        };
+        if(name===focused)key.focus({preventScroll:true});
+      }
+      add(legend,'small',t('↗ 更优 · 高吞吐 / 高召回','↗ Better · high QPS / high recall'));
+      points=points.filter(p=>!hidden.has(p.name));
       for(const p of points)p.front=!points.some(q=>q.qps>=p.qps&&q.recall>=p.recall&&(q.qps>p.qps||q.recall>p.recall));
       data=points.slice();
-      note=t('每行对应图中一个配置。绿色表示当前筛选范围内的前沿。','One row per plotted configuration. Green marks the filtered frontier.');
+      note=t('每行对应图中一个配置。实心标记为当前观测前沿，空心标记为其余配置。','One row per plotted configuration. Solid markers show the visible frontier. Other configurations are outlined.');
       help=t('召回率门槛须 12 轮全部达标。延迟单位为 µs。','Recall thresholds must hold in all 12 rounds. Latencies in µs.');
       [t('性能','Performance'),t('资源','Resources'),t('统计','Statistics')].forEach((v,i)=>
         button(metrics,v,i===metric,()=>{metric=i;sort='qps';direction=-1}));
@@ -113,7 +131,7 @@ export function mount(section){
       data=dataset.mixed.slice();
       columns=[['recall','Recall@10',pct],['ops_s','ops/s',fmt],['query_p99_us',t('查询 P99 µs','Query P99 µs')],['write_p99_us',t('更新 P99 µs','Update P99 µs')]];
       note=t('单连接 · 95% 查询 / 5% 更新 · 默认 EF','One connection · 95% queries / 5% updates · default EF');
-      help=t('每轮 380 次查询与 20 次更新。交换向量后还原，按查询时的映射计算召回率。更新 P99 为每轮最慢一次更新的耗时，表中取 12 轮中位数。','380 queries and 20 updates per round. Swaps are reversed and recall follows the current mapping. Update P99 is the slowest write in each round, shown as the median across 12 rounds.');
+      help=t('每组 380 次查询与 20 次更新。交换向量后还原，按查询时的映射计算召回率。P99 分读写分别计算，显示 12 轮中位数。','Each cycle includes 380 queries and 20 updates. Swaps are reversed and recall follows the current mapping. Read and write P99 are computed separately and reported as 12-round medians.');
     }else{
       data=resources.filter(r=>r.cpu===(fixed?cpus.at(-1):cpu));
       columns=[['api','API',x=>x.toUpperCase()],...[
@@ -128,8 +146,16 @@ export function mount(section){
         t('每段约 10 秒。表中召回率按请求数加权。仅测首次构建，不能代表长期稳定性。','Approx. 10 s blocks. Recall is weighted by query count. Short run on the first build only.'),
         t('验证写入、更新、删除在进程终止后能否恢复。耗时包含重启与校验，不代表完整数据集恢复时间或断电恢复能力。','Checks inserts, updates and deletion after process termination. Timing covers restart and verification of this fixture only. Power loss was not tested.')][scene-1];
     }
+    if(longRun&&(query||scene===2)){
+      note=t('每窗口 ≥ 3 秒且 ≥ 3,072 次查询 · ','Each window ≥ 3 s and ≥ 3,072 queries · ')+note;
+      if(metric===2||scene===2){
+        columns.push(['min_ns',t('最短窗口 (s)','Shortest (s)'),n=>(n/1e9).toFixed(3)],
+          ['min_queries',t('最少查询数','Min queries'),fmt]);
+      }
+    }
     find('.bench-legend').hidden=!query;
-    find('figure').hidden=!points.length&&!stability;
+    find('figure').hidden=!(query&&find('.bench-legend button'))&&!stability;
+    svg.style.display=query&&!points.length?'none':'';
     renderChart=()=>stability?timeline(svg,tip,data,metric,trends[metric]):plot(svg,tip,points,t,recallLabel);
     renderChart();
     find('[data-note]').textContent=note;
@@ -137,7 +163,7 @@ export function mount(section){
 
     find('[data-selection]').textContent=data.length?
       t('显示 '+data.length+' 行','Showing '+data.length+' rows')+(query?' · '+points.length+t(' 个测量点',' points'):''):
-      t('没有符合条件的结果，请切换召回率或 EF。','No matches. Change recall or EF.');
+      t('没有符合条件的结果，请调整筛选或图例。','No matches. Adjust filters or the legend.');
     find('table').hidden=!data.length;
     const head=find('thead'),body=find('tbody');
     head.replaceChildren();body.replaceChildren();
@@ -198,9 +224,13 @@ function plot(svg,tip,points,t,recallLabel){
   svg.replaceChildren();
   const w=svg.clientWidth,h=svg.clientHeight;
   if(!w||!points.length)return;
-  const left=60,right=w-24,top=24,bottom=h-34;
-  const peak=points[0].qps*1.06;
-  const min=Math.max(0,Math.min(...points.map(p=>p.recall))-.01);
+  const left=w<400?43:58,right=w-24,top=44,bottom=h-60;
+  const raw=points[0].qps/4,unit=10**Math.floor(Math.log10(raw));
+  const step=[1,2,2.5,5,10].find(n=>n*unit>=raw)*unit;
+  const ticks=Math.ceil(points[0].qps/step),peak=ticks*step;
+  const span=100-Math.min(...points.map(p=>p.recall))*100;
+  const min=Math.max(0,(10-Math.max(1,Math.ceil(span/10-1e-10)))/10);
+  const stride=[1,2,5,10,20,25,50].find(n=>n*(w<400?5:9)>=Math.round((1-min)*100));
   const x=r=>left+(right-left)*(r-min)/(1-min),y=q=>bottom-(bottom-top)*q/peak;
   function node(tag,attrs,text){
     const e=document.createElementNS(svg.namespaceURI,tag);
@@ -209,40 +239,50 @@ function plot(svg,tip,points,t,recallLabel){
     svg.append(e);
     return e;
   }
-  for(let i=0;i<=4;i++){
-    const q=peak*i/4,r=min+(1-min)*i/4;
-    node('path',{d:'M'+left+' '+y(q)+'H'+right,class:'grid'});
-    node('text',{x:left-7,y:y(q)+4,'text-anchor':'end'},fmt(q));
-    if(w>430||i%2===0)node('text',{x:x(r),y:bottom+22,'text-anchor':'middle'},(100*r).toFixed(1)+'%');
+  node('text',{x:left,y:17,class:'label','text-anchor':'middle'},'QPS ↑');
+  node('text',{x:right,y:h-6,class:'label','text-anchor':'end'},recallLabel+' →');
+  for(let i=0;i<=ticks;i++){
+    const q=i*step;
+    node('path',{d:'M'+left+' '+y(q)+'H'+right,stroke:i?'var(--rule)':'var(--axis)'});
+    node('text',{x:left-8,y:y(q)+4,'text-anchor':'end'},q>=1000?fmt(q/1000,2)+'k':fmt(q,2));
   }
-  const occupied=points.map(p=>[x(p.recall)-7,y(p.qps)-7,14,14]);
-  const front=points.filter(r=>r.front).reverse();
-  if(front.length>1)node('polyline',{points:front.map(r=>x(r.recall)+','+y(r.qps)).join(' '),stroke:'#087358','stroke-dasharray':'4 4',fill:'none'});
-  const labeled=new Set();
-  for(const p of [...points].sort((a,b)=>Number(b.front)-Number(a.front))){
-    const cx=x(p.recall),cy=y(p.qps),name=label(p);
-    if(labeled.has(name))continue;
-    const el=node('text',{class:p.front?'front':'label','pointer-events':'none'},name);
-    const width=el.getComputedTextLength()+6;
-    let placed=false;
-    for(const dy of [-10,-28,8,-46,26]){
-      for(const dx of [10,-width-10]){
-        const a=cx+dx,b=cy+dy;
-        if(a<left||a+width>w||b<0||b+19>bottom||
-          occupied.some(([u,v,m,n])=>a<u+m&&u<a+width&&b<v+n&&v<b+19))continue;
-        occupied.push([a,b,width,19]);labeled.add(name);
-        el.setAttribute('x',a+3);el.setAttribute('y',b+14);placed=true;break;
-      }
-      if(placed)break;
+  const start=Math.round(min*100);
+  const labels=[start];
+  for(let r=100-stride;r>start;r-=stride){
+    if(x(r/100)-left>=36)labels.push(r);
+  }
+  for(const r of [...labels.sort((a,b)=>a-b),100]){
+    node('text',{x:x(r/100),y:bottom+21,'text-anchor':'middle'},r+'%');
+  }
+  const front=points.filter(r=>r.front);
+  let path='M'+left+' '+y(front[0].qps);
+  for(const p of front)path+='V'+y(p.qps)+'H'+x(p.recall);
+  path+='V'+bottom;
+  node('path',{d:path,stroke:'var(--boundary)','stroke-width':1,'stroke-dasharray':'3 3',fill:'none'});
+  const curve=node('polyline',{fill:'none',stroke:'var(--engine)','stroke-width':1.25,'pointer-events':'none'});
+  const dots=[];
+  function highlight(name,selected){
+    if(!name)tip.hidden=true;
+
+    curve.dataset.engine=name||'';
+    curve.setAttribute('points',points.filter(p=>p.name===name).sort((a,b)=>a.recall-b.recall)
+      .map(p=>x(p.recall)+','+y(p.qps)).join(' '));
+    for(const [p,dot] of dots){
+      const active=p.name===name;
+      dot.style.opacity=name?(active?1:.2):(p.front?1:.72);
+      dot.setAttribute('r',dot===selected?7:p.front?5.5:4);
+      dot.setAttribute('stroke-width',dot===selected?2.5:1.6);
     }
-    if(!placed)el.remove();
   }
   for(const p of points.slice().sort((a,b)=>Number(a.front)-Number(b.front))){
     const cx=x(p.recall),cy=y(p.qps),name=label(p);
     const ef='EF '+(p.ef??t('默认','Default'));
-    const dot=node('circle',{cx,cy,r:p.front?6:5,fill:p.front?'#087358':'#81989f',stroke:'white',tabindex:0,
+    const dot=node('circle',{cx,cy,tabindex:0,'data-point':p.name,'data-engine':p.name,
+      fill:p.front?'var(--engine)':'var(--paper)',stroke:p.front?'var(--paper)':'var(--engine)',
       'aria-label':[name,ef,pct(p.recall),fmt(p.qps)+' QPS'].join(' ')});
+    dots.push([p,dot]);
     function show(){
+      highlight(p.name,dot);
       tip.replaceChildren();tip.hidden=false;
       add(tip,'strong',name);add(tip,'small',ef);
       for(const [key,v] of [[recallLabel,pct(p.recall)],['QPS',fmt(p.qps)],['P99',fmt(p.p99,2)+' µs']]){
@@ -253,10 +293,11 @@ function plot(svg,tip,points,t,recallLabel){
       tip.style.top=a.top-b.top+cy+(cy>tip.offsetHeight+12?-tip.offsetHeight-10:12)+'px';
     }
     dot.onpointerenter=dot.onfocus=dot.onclick=show;
-    dot.onpointerleave=e=>{if(e.pointerType==='mouse')tip.hidden=true};
-    dot.onblur=()=>tip.hidden=true;
+    dot.onpointerleave=e=>{if(e.pointerType==='mouse')highlight(null)};
+    dot.onblur=()=>highlight(null);
   }
-  svg.onclick=e=>{if(e.target.localName!=='circle')tip.hidden=true};
+  highlight(null);
+  svg.onclick=e=>{if(!e.target.closest('[data-point]'))highlight(null)};
 }
 
 function timeline(svg,tip,rows,metric,title){

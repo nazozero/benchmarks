@@ -110,7 +110,15 @@ def audit_window(r, plan, clients, round_no=None):
     if round_no is not None:
         indices *= plan.get("repeats", 1)
         random.Random(2026 + round_no).shuffle(indices)
-    order = [i for worker in range(clients) for i in indices[worker::clients]]
+    groups = [indices[w::clients] for w in range(clients)]
+    if round_no is not None and plan.get("min_ns"):
+        cycles = r["cycles"]
+        require(len(cycles)==clients and all(type(c) is int and c>0 for c in cycles)
+                and sum(cycles)*len(indices)==len(r["latency_ns"])>=plan["min_queries"]
+                and all(c*len(indices)*clients>=plan["min_queries"] for c in cycles)
+                and all(b-a>=plan["min_ns"] for a,b,_ in r["workers"]), "short formal window")
+        groups = [(indices[w:]+indices[:w])*c for w,c in enumerate(cycles)]
+    order = [i for group in groups for i in group]
     require(
         order == r["query_order"] and len(r["workers"]) == clients,
         "query order changed",
@@ -122,7 +130,7 @@ def audit_window(r, plan, clients, round_no=None):
     end = max(w[1] for w in r["workers"])
     pos = 0
     for i, (a, b, c) in enumerate(r["workers"]):
-        n = len(indices[i::clients])
+        n = len(groups[i])
         require(
             0 <= c and sum(r["latency_ns"][pos : pos + n]) <= b - a, "bad worker clock"
         )
@@ -497,6 +505,7 @@ def render(src, out):
         + "</p>"
     )
     pipelined = True
+    supplement = {}
     if not (src / "vector").exists():
         body = heading + body + (
             '<article class="seal"><h3>'
@@ -567,9 +576,8 @@ def render(src, out):
                                  max(r["targets"], default=""), *(n for m in metrics for n in r[m]),
                                  *(r[k] for k in extra)])
         shutil.copyfile(Path(__file__).with_name("vectors.js"), out / "vectors.js")
-        supplement = {}
-        if (src / "arxiv768.zip").exists():
-            import vector_bundle
+        import vector_bundle
+        if vector_bundle.present(src):
             supplement["arxiv"] = vector_bundle.stage(src, out)
         intro = body
         body = Path(__file__).with_name("vectors.html").read_text(encoding="utf8")
@@ -586,7 +594,12 @@ def render(src, out):
             + "".join(f'<a download href="vector/{f}">{f}</a> ' for f in files(dst))
             + "</details>"
         )
-    if (src / "arxiv768.zip").exists():
+    if supplement:
+        if "min_ns" in supplement["arxiv"]["rows"][0]:
+            body += "<p>" + bi(
+                "arXiv 正式窗口和 A/A 对照均至少持续 3 秒且完成至少 3,072 次查询。每个只读连接重复完整的 384 条查询。混合负载按 380 次查询和 20 次更新循环，更新不计入查询门槛。表中最小值覆盖 12 轮和两次对照，性能中位数只取正式轮次。",
+                "Every arXiv measurement and A/A control lasts at least 3 seconds and executes at least 3,072 queries. Each read client repeats complete 384-query passes. Mixed cycles contain 380 queries and 20 writes. Writes do not count toward the query floor. Minima cover all 14 windows. Performance medians exclude controls."
+            ) + "</p>"
         body += "<h3>arXiv · InstructorXL</h3><p>" + bi(
             "独立实例与原测试同规格。12 个物理核心用于服务，另 12 个用于客户端。两个数据集单独展示。KeyDB 未提供所测向量接口。本轮不含 nazo-state。",
             "Independent instance of the same specification. 12 physical cores each for the server and client. Datasets are shown separately. KeyDB lacked the tested API. This run excludes nazo-state."

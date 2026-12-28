@@ -24,9 +24,8 @@ class Checks(unittest.TestCase):
             256,
         )
         self.assertRaises(ValueError, x.deadline_ns, 0, 5)
-        self.assertLess(
-            x.deadline_ns(time.time_ns(), 5) - time.time_ns(), 18000 * 10**9
-        )
+        start = time.time_ns()
+        self.assertEqual(x.deadline_ns(start, 5) - start, 18000 * 10**9)
 
     def test_filter_and_quality(self):
         from unittest.mock import Mock
@@ -98,12 +97,15 @@ class Checks(unittest.TestCase):
             seed, order = next(x.schedule(0))
             record = x.mixed(idx, data, seed, order)
             self.assertEqual(x.mixed_score(data, seed, order, record)["recall"], 1)
-            record["hits"][0][0] = record["hits"][0][1]
+            self.assertGreaterEqual(record["elapsed_ns"], 3_000_000_000)
+            self.assertGreaterEqual(len(record["references"]),3072)
+            self.assertRaises(ValueError,x.mixed_score,data,seed,order,dict(record,elapsed_ns=2999999999))
+            record["neighbors"][0][0] = record["neighbors"][0][1]
             self.assertRaises(ValueError, x.mixed_score, data, seed, order, record)
             other = x.vr.ground_truth(docs[:100], docs[100:], 512, 100)
             rows = x.queries(idx, proc, port, other, 0, 1, None)
             for (seed, _), row in zip(x.schedule(0), rows, strict=True):
                 x.audit_window(
-                    row, dict(expected=other[2], ties=other[3], count=100), 1, seed
+                    x.expand(row), dict(expected=other[2], ties=other[3], count=100, **x.LIMITS), 1, seed
                 )
                 self.assertEqual(row["recall"], 1)

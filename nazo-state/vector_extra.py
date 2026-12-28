@@ -23,6 +23,22 @@ HASHES = (
     "744b4fbae85f617e2a5607c5380651edb7072d02b08f80834bfa2cf7a020bbcc",
 )
 EFS = (64, 256, 512, 1024)
+LIMITS = dict(min_ns=3_000_000_000, min_queries=3072)
+
+
+def compact(record):
+    table = {}
+    record["references"] = [table.setdefault(tuple(row),len(table)) for row in record.pop("hits")]
+    record["neighbors"] = list(map(list,table))
+    return record
+
+
+def expand(record):
+    table = record["neighbors"]
+    refs = record["references"]
+    require(all(type(i) is int and 0<=i<len(table) for i in refs), "invalid neighbor reference")
+    return dict(record,hits=[table[i] for i in refs])
+
 
 
 GLOVE = "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4"
@@ -200,7 +216,10 @@ def queries(idx, proc, port, inputs, epoch, clients, ef, filtered=False):
             )
 
         run(list(range(128)))
-        return [run(order) for _, order in schedule(epoch)]
+        limits = LIMITS["min_ns"], LIMITS["min_queries"]
+        return [compact(vr.window(pool, clients, decoder, 0, order, train, q,
+                                  truth, proc, ties, limits=limits))
+                for _,order in schedule(epoch)]
 
 
 # Ten paired swaps per window, second half undoes the first. Ground truth
@@ -227,12 +246,15 @@ def mixed(idx, inputs, seed, order):
             ops.append(pack(args))
     replies, latency = [], []
     start = time.perf_counter_ns()
-    for frame in ops:
-        t = time.perf_counter_ns()
-        idx.c.sock.sendall(frame)
-        replies.append(idx.c.recv())
-        latency.append(time.perf_counter_ns() - t)
-    elapsed = time.perf_counter_ns() - start
+    while True:
+        for frame in ops:
+            t = time.perf_counter_ns()
+            idx.c.sock.sendall(frame)
+            replies.append(idx.c.recv())
+            latency.append(time.perf_counter_ns()-t)
+        elapsed = time.perf_counter_ns()-start
+        if elapsed >= LIMITS["min_ns"] and len(replies)//400*380 >= LIMITS["min_queries"]:
+            break
     hits = []
     for i, r in enumerate(replies):
         if i % 40 < 38:
@@ -257,33 +279,31 @@ def mixed(idx, inputs, seed, order):
                 )
             else:
                 v.eq(idx.c("HGET", key, "v"), v.blob(train[i]))
-    return dict(hits=hits, latency_ns=latency, elapsed_ns=elapsed)
+    return compact(dict(hits=hits, latency_ns=latency, elapsed_ns=elapsed))
 
 
 def mixed_score(inputs, seed, order, record):
     train, q, truth, ties = inputs
-    hits = record["hits"]
+    hits = expand(record)["hits"]
     ns = record["latency_ns"]
-    require(
-        len(hits) == 380
-        and len(ns) == 400
-        and all(type(t) is int and t > 0 for t in ns)
-        and sum(ns) <= record["elapsed_ns"],
-        "mixed timing",
-    )
+    cycles, remainder = divmod(len(ns),400)
+    require(not remainder and len(hits)==380*cycles and len(hits)>=LIMITS["min_queries"]
+            and record["elapsed_ns"]>=LIMITS["min_ns"]
+            and all(type(t) is int and t>0 for t in ns)
+            and sum(ns)<=record["elapsed_ns"], "mixed timing")
     mapping = {}
     restored = []
-    for j, (a, b) in enumerate(swaps(seed, len(train))):
+    for j, (a, b) in enumerate(swaps(seed, len(train))*cycles):
         restored.extend(
             [[mapping.get(i, i) for i in row] for row in hits[j * 38 : (j + 1) * 38]]
         )
         mapping[a], mapping[b] = mapping.get(b, b), mapping.get(a, a)
-    recall = vr.validate_neighbors(train, q, truth, order[:380], restored, ties)
+    recall = vr.validate_neighbors(train, q, truth, order[:380]*cycles, restored, ties)
     return dict(
         recall=recall,
-        ops_s=400e9 / record["elapsed_ns"],
-        query_p99_us=sorted(t for i, t in enumerate(ns) if i % 40 < 38)[376] / 1000,
-        write_p99_us=max(t for i, t in enumerate(ns) if i % 40 >= 38) / 1000,
+        ops_s=len(ns)*1e9 / record["elapsed_ns"],
+        query_p99_us=sorted(t for i, t in enumerate(ns) if i % 40 < 38)[math.ceil(.99*len(hits))-1] / 1000,
+        write_p99_us=sorted(t for i, t in enumerate(ns) if i % 40 >= 38)[math.ceil(.99*20*cycles)-1] / 1000,
     )
 
 
@@ -398,8 +418,10 @@ def audit(inputs, plan, value, epoch, first):
 
     def replay(kind, r, n, seed=None):
         a, b, truth, ties = inputs[kind]
+        if seed is not None:
+            r = expand(r)
         audit_window(
-            r, dict(expected=truth, ties=ties, repeats=1, count=len(a)), n, seed
+            r, dict(expected=truth, ties=ties, repeats=1, count=len(a), **LIMITS), n, seed
         )
         require(
             vr.validate_neighbors(a, b, truth, r["query_order"], r["hits"], ties)
@@ -498,9 +520,10 @@ def campaign(root, folder, services=None, deadline=None):
         if reuse.exists():
             plan["reuse"] = json.loads(reuse.read_bytes())
         plan.update(
-            protocol="resp-vector-extra-v1",
+            protocol="resp-vector-extra-v2",
             sources=list(HASHES),
             repeats=1,
+            **LIMITS,
             clients=sorted({1, max(plan["clients"])}),
             stability_seconds=0,
             jobs={j: p for j, p in plan["jobs"].items() if p[1] == size},
@@ -519,7 +542,8 @@ def campaign(root, folder, services=None, deadline=None):
     env = plan["environment"]
     maximum = len(env["server"])
     require(
-        plan["protocol"] == "resp-vector-extra-v1"
+        plan["protocol"] == "resp-vector-extra-v2"
+        and all(plan[k]==v for k,v in LIMITS.items())
         and plan["formal"]
         and plan["signer"] == digest(root / "signer.pem")
         and plan["sources"] == list(HASHES)

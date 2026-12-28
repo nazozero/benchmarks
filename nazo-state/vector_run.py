@@ -208,6 +208,11 @@ def validate_neighbors(train, queries, truth, indices, hits, ties):
         ),
         "invalid neighbor IDs",
     )
+    # Repeat identical cosine checks once, but weight every observed response.
+    original = indices, hits
+    if len(hits) > 1024:
+        pairs = dict.fromkeys((i, tuple(h)) for i,h in zip(indices,hits,strict=True))
+        indices, hits = map(list, zip(*pairs))
     data, q = np.asarray(train), np.asarray(queries)
     batch = max(1, min(512, (8 << 20) // (k * data.shape[1] * 8)))
     for start in range(0, len(hits), batch):
@@ -226,7 +231,7 @@ def validate_neighbors(train, queries, truth, indices, hits, ties):
             not (scores[:, :-1] + 1e-5 < scores[:, 1:]).any(),
             "neighbors out of cosine order",
         )
-    return recall_at_k(truth, indices, hits, ties)
+    return recall_at_k(truth, *original, ties)
 
 
 def worker_init(port, gate, requests):
@@ -235,25 +240,31 @@ def worker_init(port, gate, requests):
     barrier, frames = gate, requests
 
 
-def worker(candidate, indices):
+def worker(candidate, indices, limits=None):
     requests = frames[candidate]
     barrier.wait(timeout=60)
     start = time.perf_counter_ns()
     cpu = time.process_time_ns()
     samples = []
-    for i in indices:
-        frame = requests[i]
-        t = time.perf_counter_ns()
-        connection.sock.sendall(frame)
-        reply = connection.recv()
-        samples.append((time.perf_counter_ns() - t, reply))
+    while True:
+        for i in indices:
+            frame = requests[i]
+            t = time.perf_counter_ns()
+            connection.sock.sendall(frame)
+            reply = connection.recv()
+            samples.append((time.perf_counter_ns() - t, reply))
+        if not limits or (len(samples) >= limits[1] and time.perf_counter_ns()-start >= limits[0]):
+            break
     return start, time.perf_counter_ns(), time.process_time_ns() - cpu, samples
 
 
-def window(pool, clients, index, candidate, order, train, q, truth, proc, ties=None):
+def window(pool, clients, index, candidate, order, train, q, truth, proc, ties=None, limits=None):
     cpu = measure.cpu(proc.pid)
     groups = [order[i::clients] for i in range(clients)]
-    tasks = [pool.submit(worker, candidate, g) for g in groups]
+    if limits:
+        groups = [order[i:]+order[:i] for i in range(clients)]
+        limits = limits[0], math.ceil(limits[1]/clients)
+    tasks = [pool.submit(worker, candidate, g, limits) for g in groups]
     results = [t.result(timeout=120) for t in tasks]
     cpu = measure.cpu(proc.pid) - cpu
     elapsed = max(r[1] for r in results) - min(r[0] for r in results)
@@ -261,6 +272,8 @@ def window(pool, clients, index, candidate, order, train, q, truth, proc, ties=N
     hits = []
     indices = []
     for g, (_, _, _, samples) in zip(groups, results, strict=True):
+        if limits:
+            g = g * (len(samples)//len(g))
         for i, (ns, reply) in zip(g, samples, strict=True):
             timings.append(ns)
             indices.append(i)
@@ -276,6 +289,7 @@ def window(pool, clients, index, candidate, order, train, q, truth, proc, ties=N
         server_cores=cpu / elapsed,
         server_cpu_ns=cpu,
         workers=[list(r[:3]) for r in results],
+        **({"cycles":[len(r[3])//len(order) for r in results]} if limits else {}),
         pss_kib=measure.memory(proc.pid)["Pss"],
         elapsed_ns=elapsed,
         query_order=indices,
