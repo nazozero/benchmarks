@@ -1,0 +1,31 @@
+<section data-page="vectors" data-benchmark>
+  <div class="bench-head">
+    <div><h2 data-en="Vector retrieval">向量检索</h2><p data-dataset></p></div>
+    <a download class="bench-export" href="vectors.csv"><span data-en="Download CSV">下载 CSV</span> ↓</a>
+  </div>
+  <div class="bench-facts"></div>
+  <div class="bench-layout">
+    <aside class="bench-rail">
+      <div data-browser>
+        <div class="bench-head"><h3 id="vector-title" data-en="Scenarios">测试场景</h3><button data-close aria-label="Close">×</button></div>
+        <div data-choices></div>
+      </div>
+    </aside>
+    <dialog aria-labelledby="vector-title"></dialog>
+    <div class="bench-main" data-view="compare">
+      <div class="bench-head"><h3 data-current aria-live="polite"></h3>
+        <button class="bench-picker" aria-haspopup="dialog" data-en="Scenarios ▾">选择场景 ▾</button>
+      </div>
+      <div data-variants></div>
+      <p class="bench-info" data-note></p>
+      <figure>
+        <div class="bench-legend"><span>QPS ↑ · Recall@10 →</span><span data-en="Observed frontier">观测前沿</span></div>
+        <svg role="group" aria-label="Recall@10 × QPS"></svg>
+        <div class="bench-tip" hidden></div>
+      </figure>
+      <div class="bench-head"><h3 data-en="Measurements">详细测量结果</h3><div class="bench-tabs" data-metrics></div></div>
+      <p class="bench-info" data-selection aria-live="polite"></p>
+      <div class="wrap" tabindex="0"><table><thead></thead><tbody></tbody></table></div>
+      <p class="bench-info" data-help></p>
+    </div>
+  </div>

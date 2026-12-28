@@ -482,11 +482,8 @@ def render(src, out):
     def bi(zh, en):
         return f'<span data-en="{escape(en, quote=True)}">{escape(zh)}</span>'
 
-    body = (
-        '<section data-page="vectors"><h2>'
-        + bi("向量检索", "Vector retrieval")
-        + "</h2>"
-    )
+    heading = '<section data-page="vectors"><h2>' + bi("向量检索", "Vector retrieval") + "</h2>"
+    body = ""
     body += (
         "<p>"
         + bi(
@@ -497,7 +494,7 @@ def render(src, out):
     )
     pipelined = True
     if not (src / "vector").exists():
-        body += (
+        body = heading + body + (
             '<article class="seal"><h3>'
             + bi("暂无已核验的向量测试结果", "No verified vector measurements yet")
             + "</h3><p>"
@@ -525,87 +522,50 @@ def render(src, out):
             ) + "</p></article>"
         pipelined = plan["protocol"] == "resp-vector-v3"
         body += f"<p>{plan['count']:,} × {plan['dim']} · FP32 · Cosine · SHA-256</p><code>{plan['dataset']}</code>"
-        for cores in sorted({v[1] for v in plan["jobs"].values()}):
-            for clients in plan["clients"]:
-                group = [
-                    r
-                    for r in rows
-                    if plan["jobs"][r["job"]][1] == cores and r["clients"] == clients
-                ]
-                if not group:
-                    continue
-                body += (
-                    f"<details><summary>{cores} CPU · {clients} "
-                    + bi("连接", "clients")
-                    + "</summary>"
-                )
-                body += (
-                    "<p>"
-                    + bi(
-                        "横轴为召回率，纵轴为每秒查询数。绿色表示观测前沿。",
-                        "Recall on X, QPS on Y. Green marks the observed frontier.",
-                    )
-                    + "</p>"
-                )
-                for threshold in TARGETS:
-                    body += f"<h4>Recall@10 ≥ {threshold:.0%}</h4>"
-                    eligible = [r for r in group if threshold in r["targets"]]
-                    if not eligible:
-                        body += bi(
-                            "没有达到该召回率的测量点", "No qualifying measurements"
-                        )
-                    for r in eligible:
-                        body += f"<p>{escape(r['job'])} · EF {r['ef'] or 'default'} · {r['qps'][0]:,.0f} QPS · P99 {r['p99_us'][0]:,.1f} µs</p>"
-                peak = max(r["qps"][0] for r in group)
-                lo = max(0, min(r["recall"][0] for r in group) - 0.01)
-                body += f'<svg viewBox="0 0 660 250" role="img" aria-label="Recall@10 × QPS"><path d="M80 20V220H636" stroke="currentColor" fill="none"/><text x="2" y="24">{peak:,.0f}</text><text x="70" y="242">{lo:.1%}</text><text x="600" y="242">100%</text>'
-                for r in group:
-                    x, y = r["recall"][0], r["qps"][0]
-                    front = not any(
-                        s["qps"][0] >= y
-                        and s["recall"][0] >= x
-                        and (s["qps"][0] > y or s["recall"][0] > x)
-                        for s in group
-                    )
-                    color = "#087358" if front else "#899aa0"
-                    body += f'<circle cx="{80 + 550 * (x - lo) / (1 - lo)}" cy="{220 - 200 * y / peak}" r="6" fill="{color}"><title>{escape(r["job"])} EF {r["ef"] or "default"} · {x:.3%} · {y:,.0f} QPS</title></circle>'
-                body += (
-                    '</svg><div class="wrap"><table><thead><tr><th>'
-                    + bi("服务", "Service")
-                    + "</th><th>EF</th><th>Recall@10</th><th>≥ Recall</th><th>CPU / PSS MiB</th><th>QPS · 95% CI</th><th>P50 / P95 / P99 µs</th><th>A/A QPS / P99 %</th><th>"
-                    + bi(
-                        "客户端繁忙度 · 相对上档吞吐", "Client busy · QPS vs prior tier"
-                    )
-                    + "</th></tr></thead><tbody>"
-                )
-                for r in group:
-                    scale = f"{r['scale']:.2f}×" if r["scale"] else "—"
-                    q, a, b = r["qps"]
-                    target = f"{max(r['targets']):.0%}" if r["targets"] else "—"
-                    body += f"<tr><th>{escape(r['job'])}</th><td>{r['ef'] or 'default'}</td><td>{r['recall'][0]:.3%}</td><td>{target}</td><td>{r['server_cores']:.2f} / {r['pss_mib']:.1f}</td><td>{q:,.0f} [{a:,.0f}, {b:,.0f}]</td><td>{r['p50_us'][0]:,.1f} / {r['p95_us'][0]:,.1f} / {r['p99_us'][0]:,.1f}</td><td>{r['aa_qps']:.2f} / {r['aa_p99_us']:.2f}</td><td>{r['client_busy']:.1f}% · {scale}</td></tr>"
-                body += "</tbody></table></div></details>"
-        body += (
-            "<h3>"
-            + bi("索引、持续查询与恢复", "Index, sustained queries and recovery")
-            + "</h3>"
-        )
-        for name, item in records(dst):
-            body += "<p>" + escape(name) + " · "
+        import csv
+        import shutil
+        from pathlib import Path
+
+        resources = []
+        unsupported = set()
+        for job, item in records(dst):
+            name, cpu = plan["jobs"][job]
             if item["status"] == "unsupported":
-                body += bi("不支持", "Unsupported")
-            else:
-                builds = item["builds"]
-                seconds = st.median(b["load_and_probe_ns"] for b in builds) / 1e9
-                pss = st.median(b["pss_kib"] for b in builds) / 1024
-                peak = max(b["sampled_peak_pss_kib"] for b in builds) / 1024
-                body += f"{escape(item['api'])} · {seconds:.2f} s · PSS {pss:.1f} MiB · peak {peak:.1f} MiB"
-                if "stability" in item:
-                    blocks = item["stability"]["blocks"]
-                    body += (
-                        f" · 300 s · {sum(x['count'] for x in blocks) / sum(x['seconds'] for x in blocks):,.0f} QPS · SIGKILL "
-                        + escape(item["recovery"]["status"])
-                    )
-            body += "</p>"
+                unsupported.add(name)
+                continue
+            builds = item["builds"]
+            entry = dict(name=name, cpu=cpu, api=item["api"],
+                         seconds=st.median(b["load_and_probe_ns"] for b in builds) / 1e9,
+                         memory=st.median(b["pss_kib"] for b in builds) / 1024,
+                         peak=max(b["sampled_peak_pss_kib"] for b in builds) / 1024)
+            if "stability" in item:
+                blocks = item["stability"]["blocks"]
+                entry.update(sustained=sum(x["count"] for x in blocks) / sum(x["seconds"] for x in blocks),
+                             recovery=item["recovery"]["status"],
+                             restart=item["recovery"].get("restart_and_verify_ns", 0) / 1e9 or None)
+            resources.append(entry)
+        if unsupported and not (dst / "SUBSET.json").exists():
+            body += "<p>" + bi("不支持 · ", "Unsupported · ") + escape(", ".join(sorted(unsupported))) + "</p>"
+        for row in rows:
+            row["name"], row["cpu"] = plan["jobs"][row["job"]]
+        with (out / "vectors.csv").open("w", newline="", encoding="utf8") as stream:
+            writer = csv.writer(stream)
+            metrics = ("qps", "recall", "p50_us", "p95_us", "p99_us")
+            extra = ("server_cores", "pss_mib", "client_busy", "aa_qps", "aa_p99_us", "scale")
+            writer.writerow(["service", "cpu", "clients", "ef", "highest_target_met",
+                             *(m + suffix for m in metrics for suffix in ("", "_low", "_high")), *extra])
+            for r in rows:
+                writer.writerow([r["name"], r["cpu"], r["clients"], r["ef"] or "default",
+                                 max(r["targets"], default=""), *(n for m in metrics for n in r[m]),
+                                 *(r[k] for k in extra)])
+        shutil.copyfile(Path(__file__).with_name("vectors.js"), out / "vectors.js")
+        intro = body
+        body = Path(__file__).with_name("vectors.html").read_text(encoding="utf8")
+        body += '<script type="application/json">' + json.dumps(
+            dict(rows=rows, resources=resources, count=plan["count"], dim=plan["dim"]),
+            allow_nan=False, separators=(",", ":")
+        ).replace("<", r"\u003c") + "</script>"
+        body += "<details><summary>" + bi("测试范围与数据集", "Coverage and dataset") + "</summary>" + intro + "</details>"
         body += (
             "<details><summary>"
             + bi("签名与时间戳证据", "Signed evidence")

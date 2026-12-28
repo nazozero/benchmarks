@@ -535,7 +535,14 @@ class Checks(unittest.TestCase):
             (src / "vector").mkdir()
             with patch.object(report, "stage", stub_stage):
                 report.render(src, dst)
-            self.assertIn("Recall@10", (dst / "vectors.html").read_text())
+            html = (dst / "vectors.html").read_text()
+            self.assertIn("Recall@10", html)
+            self.assertIn("data-benchmark", html)
+            payload = json.loads(html.split('<script type="application/json">')[1].split("</script>")[0])
+            self.assertEqual(payload["rows"][0]["name"], "fixture")
+            self.assertEqual(payload["resources"][0]["cpu"], 1)
+            self.assertEqual(len((dst / "vectors.csv").read_text().splitlines()), 2)
+            self.assertTrue((dst / "vectors.js").is_file())
             if not legacy:
                 with patch.object(
                     report, "records", return_value=[("1-fixture", item)]

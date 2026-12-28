@@ -34,6 +34,7 @@ jobs:
           /tmp/prepare-test
           rustc --edition=2021 -O cycle.rs -o /tmp/cycle-client
           node --input-type=module --check < measurements.js
+          node --input-type=module --check < vectors.js
           /usr/bin/python3 -B pages.py ../archive /tmp/verified-site
           node readme-chart.mjs /tmp/verified-site/resp/measurements
   smoke:
