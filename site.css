@@ -445,7 +445,35 @@ nav a{font-size:12px}
 }
 
 /* Vector reports have their own axes and signed evidence. */
-[data-page=vectors] figure .bench-legend{grid-column:1/-1}
+[data-page=vectors] figure:has(.bench-legend:not([hidden])){
+ color-scheme:light dark;
+ --paper:light-dark(#fff,#17191e);--text:light-dark(#222632,#e5e7ec);--ticks:light-dark(#636b79,#adb4c1);
+ --rule:light-dark(#eef0f3,#2b2f37);--axis:light-dark(#d4d8df,#494e59);--boundary:light-dark(#9096a0,#868c97);
+ background:var(--paper);border:1px solid var(--rule);border-radius:12px;box-shadow:none
+}
+[data-page=vectors] [data-engine]{--engine:light-dark(#606d83,#bbc5d6)}
+[data-page=vectors] [data-engine=redis]{--engine:light-dark(#bb5554,#ed8d86)}
+[data-page=vectors] [data-engine=kividb]{--engine:light-dark(#218777,#62c5af)}
+[data-page=vectors] [data-engine=dragonfly]{--engine:light-dark(#8068af,#bda1ea)}
+[data-page=vectors] [data-engine=valkey]{--engine:light-dark(#4779b4,#86b6e8)}
+[data-page=vectors] [data-engine=kevy]{--engine:light-dark(#aa567e,#e495b9)}
+[data-page=vectors] [data-engine=garnet]{--engine:light-dark(#aa712c,#e2b372)}
+[data-page=vectors] figure .bench-legend{grid-column:1/-1;justify-content:flex-start;gap:4px 18px;border-bottom:1px solid var(--rule);padding-bottom:10px}
+[data-page=vectors] .bench-legend button{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:0;border:0;background:transparent;font:550 13px system-ui;color:var(--text);cursor:pointer}
+[data-page=vectors] .bench-legend button:before{content:"";width:9px;height:9px;border-radius:50%;background:var(--engine)}
+[data-page=vectors] .bench-legend button[aria-pressed=false]{opacity:.55;text-decoration:line-through}
+[data-page=vectors] .bench-legend small{margin-left:auto;color:var(--ticks);font:12px system-ui}
+[data-page=vectors] .bench-legend:not([hidden])+svg{height:clamp(380px,34vw,480px)}
+[data-page=vectors] .bench-legend:not([hidden])+svg text{font:12px var(--mono);font-variant-numeric:tabular-nums;fill:var(--ticks)}
+[data-page=vectors] .bench-legend:not([hidden])+svg text.label{fill:var(--text);stroke:none;cursor:default;font-weight:600}
+[data-page=vectors] figure svg circle[data-point]:focus-visible{outline:1px solid var(--text);outline-offset:2px;stroke:var(--engine)}
+[data-page=vectors] .bench-tip:not([hidden]){background:#1c2029;border:1px solid #414754;border-radius:8px;box-shadow:none;color:white;font-variant-numeric:tabular-nums}
+[data-page=vectors] .bench-tip strong{color:white}
+[data-page=vectors] .bench-tip :is(small,span){color:#cbd5e1}
+@media(max-width:580px){
+ [data-page=vectors] figure .bench-legend:not([hidden]){display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 6px}
+ [data-page=vectors] .bench-legend small{grid-column:1/-1;margin-top:6px}
+}
 [data-page=vectors] [data-variants] .bench-tabs{gap:4px}
 [data-page=vectors] [data-variants] button{padding-inline:10px}
 [data-page=vectors] [data-variants] span{min-width:3em}
