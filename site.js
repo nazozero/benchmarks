@@ -147,7 +147,10 @@ async function report(main,path,hash){
  let section;
  try{
    section=await data(path+key+'.html',html=>content(html,'section[data-page="'+key+'"]'));
-   if(section.hasAttribute('data-benchmark')&&!section.renderMetrics){
+   if(section.matches('[data-page=vectors][data-benchmark]')&&!section.renderMetrics){
+     const chart=await import(new URL('resp/vectors.js?v=1',root).href);
+     if(!section.renderMetrics)chart.mount(section)
+   }else if(section.hasAttribute('data-benchmark')&&!section.renderMetrics){
      const base=new URL('resp/measurements/',root);
      const [chart,rows]=await Promise.all([
        import(new URL('chart.js?v=9',base).href),
