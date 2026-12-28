@@ -684,6 +684,8 @@ def render(src, out):
         import vector_bundle
         if vector_bundle.present(src):
             supplement["arxiv"] = vector_bundle.stage(src, out)
+        if vector_bundle.HIGH and (src/"high-recall.zip").exists():
+            supplement["high"] = vector_bundle.stage_high(src, out)
         intro = body
         body = Path(__file__).with_name("vectors.html").read_text(encoding="utf8")
         body += '<script type="application/json">' + json.dumps(
@@ -695,6 +697,8 @@ def render(src, out):
             "<details><summary>"
             + bi("签名与时间戳证据", "Signed evidence")
             + "</summary>"
+            + (" ".join(f'<a download href="{file}">{file} ↓</a>' for file in vector_bundle.HIGH)
+               + "<br>" if "high" in supplement else "")
             + ('<a download href="arxiv768.zip">arXiv 768 ZIP ↓</a> ' if supplement else "")
             + "".join(f'<a download href="vector/{f}">{f}</a> ' for f in files(dst))
             + ('<h4>nazo-state 0.2.2</h4><a download href="arxiv022.zip">arXiv 768 ZIP ↓</a> '

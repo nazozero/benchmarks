@@ -16,6 +16,15 @@ export function mount(section){
   const hidden=new Set();
   const find=s=>section.querySelector(s);
   const base=JSON.parse(find('script').textContent);
+  let goal=0.95;
+  if(base.high){
+    const h=base.high;
+    h.rows=Object.entries(h.summary).flatMap(([service,entry])=>entry.configurations.map(r=>({
+      ...r,name:service==='nazo'?'nazo022':service,api:entry.api,cpu:h.cpu,clients:h.clients,
+      ef:r.ef==='default'?null:Number(r.ef),
+      selected:entry.targets.filter(v=>v.met&&v.ef===r.ef).map(v=>v.target)
+    })));
+  }
   let dataset=base, {rows,resources,count,dim}=base, kind='top10';
   let cpus=unique(rows.map(r=>r.cpu)), clients=unique(rows.map(r=>r.clients));
   let cpu=cpus.at(-1), connections=clients.at(-1), ef='all', scene=0, metric=0;
@@ -45,13 +54,13 @@ export function mount(section){
   }
   function draw(){
     const t=say;
-    const extra=dataset!==base;
+    const extra=dataset===base.arxiv, high=dataset===base.high;
     const longRun=extra&&rows[0].min_ns!=null;
     const recallLabel=kind==='top100'&&scene===0?'Recall@100':'Recall@10';
     find('[data-dataset]').textContent=fmt(count)+' × '+dim+' · FP32 · Cosine';
-    find('.bench-export').href=extra?'arxiv768.csv':'vectors.csv';
+    find('.bench-export').href=high?'high-recall.csv':extra?'arxiv768.csv':'vectors.csv';
 
-    const titles=extra?[t('查询性能','Query performance'),t('索引构建','Index build'),t('混合更新','Mixed updates')]:[t('查询性能','Query performance'),t('索引构建','Index build'),t('稳定性','Stability'),t('恢复验证','Recovery check')];
+    const titles=high?[t('高召回检索','High recall')]:extra?[t('查询性能','Query performance'),t('索引构建','Index build'),t('混合更新','Mixed updates')]:[t('查询性能','Query performance'),t('索引构建','Index build'),t('稳定性','Stability'),t('恢复验证','Recovery check')];
     const views=find('[data-views]');
     views.replaceChildren();
     titles.forEach((title,i)=>button(views,title,i===scene,()=>{
@@ -64,9 +73,9 @@ export function mount(section){
     find('aside').hidden=find('.bench-picker').hidden=!rail;
     find('.bench-layout').style.gridTemplateColumns=rail?'':'minmax(0,1fr)';
     const threshold=find('[data-limit] input');
-    find('[data-limit]').hidden=!query;
+    find('[data-limit]').hidden=!query||high;
     threshold.oninput=draw;
-    const target=threshold.valueAsNumber/100||0;
+    const target=high?goal:threshold.valueAsNumber/100||0;
     const efLabel=v=>v==='all'?t('性能前沿','Performance frontier'):v==='default'?t('默认配置','Server default'):'EF '+v;
     const trends=['QPS','Recall@10','P99 µs','PSS MiB'];
     const scenarios={top10:'Top-10',top100:'Top-100',filtered:t('过滤 10% · Top-10','10% filter · Top-10')};
@@ -78,11 +87,14 @@ export function mount(section){
       add(list,'strong',t('搜索范围','Search breadth'));
     }
     const options=query?['all','default',...unique(active.map(r=>r.ef).filter(Boolean))]:trends;
-    if(rail)options.forEach((v,i)=>button(list,query?efLabel(v):v,query?ef===v:metric===i,()=>{
+    const goalLabel=v=>v?'Recall@10 ≥ '+fmt(100*v,1)+'%':t('全部配置','All configurations');
+    if(high){
+      for(const v of [...dataset.targets,0])button(list,goalLabel(v),v===goal,()=>{goal=v;dialog.close()});
+    }else if(rail)options.forEach((v,i)=>button(list,query?efLabel(v):v,query?ef===v:metric===i,()=>{
       if(query)ef=v;else metric=i;
       dialog.close();
     }));
-    find('[data-current]').textContent=query?(extra?scenarios[kind]+' · ':'')+efLabel(ef):stability?trends[metric]:titles[scene];
+    find('[data-current]').textContent=high?goalLabel(goal):query?(extra?scenarios[kind]+' · ':'')+efLabel(ef):stability?trends[metric]:titles[scene];
     find('[data-variants]').replaceChildren();
     if(!fixed)filter('CPU',cpus,cpu,v=>cpu=v);
     const metrics=find('[data-metrics]');
@@ -91,9 +103,9 @@ export function mount(section){
     points=[];
     if(query){
       filter(t('并发','Clients'),clients,connections,v=>connections=v);
-      filter('Recall',[0,70,80,90,95,99],target*100,v=>threshold.value=v||'',v=>v?v+'%':t('不限','Any'));
+      if(!high)filter('Recall',[0,70,80,90,95,99],target*100,v=>threshold.value=v||'',v=>v?v+'%':t('不限','Any'));
       points=active.filter(r=>r.cpu===cpu && r.clients===connections &&
-        threshold.validity.valid && r.min_recall>=target && (ef==='all'||ef===(r.ef??'default')))
+        (!high?threshold.validity.valid:!goal||r.selected.includes(goal)) && r.min_recall>=target && (ef==='all'||ef===(r.ef??'default')))
         .map(r=>({...r,qps:r.qps[0],recall:r.recall[0],low:r.qps[1],high:r.qps[2],
           p50:r.p50_us[0],p95:r.p95_us[0],p99:r.p99_us[0]})).sort((a,b)=>b.qps-a.qps||b.recall-a.recall);
       const legend=find('.bench-legend');
@@ -127,6 +139,15 @@ export function mount(section){
         ...[[['p50','P50 µs'],['p95','P95 µs'],['p99','P99 µs']],
           [['server_cores',t('等效核','Cores')],['pss_mib','PSS MiB'],['client_busy',t('客户端 %','Client %')],['scale',t('较上档并发','vs prior clients'),x=>fmt(x,2)+'×']],
           [['min_recall',t('最低召回率','Min recall'),pct],['low',t('95% CI 下限','95% CI low'),fmt],['high',t('95% CI 上限','95% CI high'),fmt],['aa_qps','A/A QPS %'],['aa_p99_us','A/A P99 %'],['targets',t('达标','Target'),x=>x.length?Math.max(...x)*100+'%':'—']]][metric]];
+      if(high){
+        const missing=Object.entries(dataset.summary).flatMap(([name,entry])=>entry.targets
+          .filter(r=>r.target===goal&&!r.met)
+          .map(r=>label({name:name==='nazo'?'nazo022':name})+' '+pct(r.min_recall)));
+        note=t('1,000 条校准查询与 9,000 条正式查询分离。每库选取 12 轮全部达标的最高中位 QPS 配置。','1,000 calibration queries and 9,000 separate evaluation queries. Each target selects the highest median QPS passing all 12 rounds per engine.');
+        if(missing.length)help+=t(' 未达标（最佳配置的最低召回率）· ',' Below target (best minimum recall) · ')+missing.join(', ');
+        if(metric===1)columns.splice(-1,1,['cpu_us_per_query','CPU µs/op']);
+        if(metric===0)columns.push(['min_recall',t('最低召回率','Min recall'),pct],['api','API',String]);
+      }
     }else if(extra&&scene===2){
       data=dataset.mixed.slice();
       columns=[['recall','Recall@10',pct],['ops_s','ops/s',fmt],['query_p99_us',t('查询 P99 µs','Query P99 µs')],['write_p99_us',t('更新 P99 µs','Update P99 µs')]];
@@ -196,7 +217,8 @@ export function mount(section){
     find('[data-close]').ariaLabel=t('关闭','Close');
     const sources=find('[data-sources]');
     sources.replaceChildren();
-    if(base.arxiv)for(const [title,source] of [['GloVe · 100D',base],['arXiv · 768D',base.arxiv]]){
+    if(base.arxiv||base.high)for(const [title,source] of [['GloVe · 100D',base],['arXiv · 768D',base.arxiv],['GloVe · 95–99.9%',base.high]]){
+      if(!source)continue;
       const b=add(sources,'button',title);
       b.setAttribute('aria-pressed',dataset===source);
       b.onclick=()=>{

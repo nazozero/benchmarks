@@ -170,3 +170,70 @@ def stage(src,out):
             writer.writerow([r["name"],"mix",data["resources"][0]["cpu"],1,"default",r["recall"],"",
                              r["ops_s"],"","",r["query_p99_us"],r["write_p99_us"],r.get("min_ns"),r.get("min_queries"),r.get("queries")])
     return data
+
+# Pin the exported summaries and raw checkpoints together after full GloVe replay.
+HIGH = {
+    "high-recall.zip": "1f6c4d9d82e2c78cab7456721f91c313b098c3e94543d1b0c29e10414f2283dd",
+    "high-dragonfly.zip": "6656bcc3ac86ac6aaf8b09a164d1a5d4f884d30e79ff3089853a67caff9f771d",
+    "high-kevy.zip": "7eb94292ca9b1690f22de1a9e09beab1a877a6b34673e4f1a2bf5c73166886a1",
+    "high-kividb.zip": "3e679ea546e57e7f823b6fb875ad91b805e854e2aa999732214901b763b29123",
+    "high-nazo.zip": "54ef2e55ffe666754117bd17b30b4c8f61c44e9181f0ee420973f216e9396ec2",
+    "high-redis.zip": "d0e1019b86a79f722df5ea984c427fbbacc32288989e7e0fa4cd4b931e981258"
+}
+
+
+def high_files(plan):
+    files = {"high-recall.zip": [*PUBLIC, "summary.json", "targets.csv"]}
+    for name in plan["order"]:
+        files[f"high-{name}.zip"] = [
+            f"{name}-build-{epoch}.{ext}" for epoch in range(plan["epochs"])
+            for ext in ("json", "sig")
+        ]
+    return files
+
+
+def export_high(root, source, out):
+    import vector_high
+    vector_high.campaign(root, source)
+    out.mkdir(exist_ok=True, parents=True)
+    pins = {}
+    for archive, files in high_files(read(root, "plan.json")).items():
+        with ZipFile(out/archive, "w", ZIP_DEFLATED) as z:
+            for name in files:
+                z.writestr(name, (root/name).read_bytes())
+        pins[archive] = digest(out/archive)
+    return pins
+
+
+def stage_high(src, out):
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for archive, sha in HIGH.items():
+            require(digest(src/archive) == sha, "unreviewed high recall bundle")
+            with ZipFile(src/archive) as z:
+                z.extractall(root)
+            shutil.copyfile(src/archive, out/archive)
+        plan = read(root, "plan.json")
+        seal = read(root, "COMPLETE.json")
+        summary = read(root, "summary.json")
+        require(plan["protocol"] == "resp-vector-high-v1" and plan["formal"]
+                and plan["signer"] == digest(root/"signer.pem")
+                and set(high_files(plan)) == set(HIGH)
+                and set(summary) == set(plan["order"]), "high recall plan mismatch")
+        for name in ("plan.json", "COMPLETE.json"):
+            attest.verify_local(root/name)
+        hashes = {}
+        for service in plan["order"]:
+            for epoch in range(plan["epochs"]):
+                key = f"{service}-build-{epoch}"
+                path = root/f"{key}.json"
+                attest.verify_local(path)
+                hashes[key] = digest(path)
+        require(seal["files"] == hashes and seal["plan"] == digest(root/"plan.json")
+                and int(attest.verify_time(root/"plan.json")) * 10**9
+                <= seal["start"] <= seal["end"]
+                < (int(attest.verify_time(root/"COMPLETE.json")) + 1) * 10**9,
+                "high recall evidence mismatch")
+        shutil.copyfile(root/"targets.csv", out/"high-recall.csv")
+        return dict(summary=summary, clients=plan["clients"][0], count=plan["count"],
+                    dim=plan["dim"], targets=plan["targets"], cpu=len(plan["environment"]["server"]))
