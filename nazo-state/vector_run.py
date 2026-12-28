@@ -53,6 +53,12 @@ def dataset(path, n=512, k=10):
         require(f.attrs["distance"] in ("angular", b"angular"), "angular data required")
         train = np.asarray(f["train"], dtype="<f4")
         query = np.asarray(f["test"][:n], dtype="<f4")
+    return ground_truth(train, query, n, k)
+
+
+def ground_truth(train, query, n, k):
+    import numpy as np
+
     require(
         len(query) == n
         and train.ndim == query.ndim == 2

@@ -16,7 +16,7 @@ export function mount(section){
   const find=s=>section.querySelector(s);
   const {rows,resources,count,dim}=JSON.parse(find('script').textContent);
   const cpus=unique(rows.map(r=>r.cpu)), clients=unique(rows.map(r=>r.clients));
-  let cpu=cpus.at(-1), connections=clients.at(-1), ef='auto', scene=0, metric=0;
+  let cpu=cpus.at(-1), connections=clients.at(-1), ef='all', scene=0, metric=0;
   let sort='qps', direction=-1, say, points=[];
   const dialog=find('dialog'), browser=find('[data-browser]'), mobile=matchMedia('(max-width:900px)');
   function place(){
@@ -29,7 +29,8 @@ export function mount(section){
   find('[data-close]').onclick=()=>dialog.close();
   find('[data-dataset]').textContent=fmt(count)+' × '+dim+' · FP32 · Cosine · Recall@10';
   const svg=find('svg'),tip=find('.bench-tip');
-  new ResizeObserver(()=>plot(svg,tip,points,say)).observe(svg);
+  let renderChart=()=>{};
+  new ResizeObserver(()=>renderChart()).observe(svg);
   function button(parent,text,active,click){
     const b=add(parent,'button',text);
     b.setAttribute('aria-pressed',active);
@@ -42,20 +43,30 @@ export function mount(section){
   }
   function draw(){
     const t=say;
-    const titles=[t('综合帕累托','Pareto overview'),'Recall ≥ 90%','Recall ≥ 95%','Recall ≥ 99%',
-      t('索引构建','Index build'),t('内存消耗','Memory'),t('持续查询','Sustained queries'),t('崩溃恢复','Crash recovery')];
+    const titles=[t('查询性能','Query performance'),t('索引构建','Index build'),t('稳定性','Stability'),t('恢复验证','Recovery check')];
+    const views=find('[data-views]');
+    views.replaceChildren();
+    titles.forEach((title,i)=>button(views,title,i===scene,()=>{
+      scene=i;metric=0;dialog.close();
+      sort=['qps','seconds','name','name'][i];direction=i===0?-1:1;
+    }));
+    const query=scene===0, fixed=scene>=2, rail=query||scene===2;
     const list=find('[data-choices]');
     list.replaceChildren();
-    titles.forEach((title,i)=>{
-      if(i===4)add(list,'strong',t('资源与稳定性','Resources & stability'));
-      button(list,title,i===scene,()=>{
-        scene=i; metric=0; dialog.close();
-        sort=['qps','qps','qps','qps','seconds','memory','sustained','restart'][i];
-        direction=i<4||i===6?-1:1;
-      });
-    });
-    find('[data-current]').textContent=titles[scene];
-    const query=scene<4, fixed=scene>=6;
+    find('aside').hidden=find('.bench-picker').hidden=!rail;
+    find('.bench-layout').style.gridTemplateColumns=rail?'':'minmax(0,1fr)';
+    const threshold=find('[data-limit] input');
+    find('[data-limit]').hidden=!query;
+    threshold.oninput=draw;
+    const target=threshold.valueAsNumber/100||0;
+    const efLabel=v=>v==='all'?t('性能前沿','Performance frontier'):v==='default'?t('默认配置','Server default'):'EF '+v;
+    const trends=['QPS','Recall@10','P99 µs','PSS MiB'];
+    const options=query?['all','default',...unique(rows.map(r=>r.ef).filter(Boolean))]:trends;
+    if(rail)options.forEach((v,i)=>button(list,query?efLabel(v):v,query?ef===v:metric===i,()=>{
+      if(query)ef=v;else metric=i;
+      dialog.close();
+    }));
+    find('[data-current]').textContent=query?efLabel(ef):scene===2?trends[metric]:titles[scene];
     find('[data-variants]').replaceChildren();
     if(!fixed)filter('CPU',cpus,cpu,v=>cpu=v);
     const metrics=find('[data-metrics]');
@@ -64,40 +75,42 @@ export function mount(section){
     points=[];
     if(query){
       filter(t('并发','Clients'),clients,connections,v=>connections=v);
-      filter('EF',['auto','all','default',...unique(rows.map(r=>r.ef).filter(Boolean))],ef,v=>ef=v,
-        v=>({auto:t('自动','Auto'),all:t('全部','All'),default:t('默认','Default')})[v]||v);
-      const target=[0,.9,.95,.99][scene];
+      filter('Recall',[0,70,80,90,95,99],target*100,v=>threshold.value=v||'',v=>v?v+'%':t('不限','Any'));
       points=rows.filter(r=>r.cpu===cpu && r.clients===connections &&
-        (!target||r.targets.includes(target)) && (['auto','all'].includes(ef)||ef===(r.ef??'default')))
+        threshold.validity.valid && r.min_recall>=target && (ef==='all'||ef===(r.ef??'default')))
         .map(r=>({...r,qps:r.qps[0],recall:r.recall[0],low:r.qps[1],high:r.qps[2],
           p50:r.p50_us[0],p95:r.p95_us[0],p99:r.p99_us[0]})).sort((a,b)=>b.qps-a.qps||b.recall-a.recall);
       for(const p of points)p.front=!points.some(q=>q.qps>=p.qps&&q.recall>=p.recall&&(q.qps>p.qps||q.recall>p.recall));
-      data=ef==='auto'?points.filter((p,i)=>points.findIndex(q=>q.name===p.name)===i):points.slice();
-      note=ef==='auto'?t('图中保留全部符合条件的点，表格每库取 QPS 最高的配置。','Chart shows all qualifying points. Table shows the highest QPS per service.'):
-        t('召回率越靠右越高，吞吐量越靠上越高。','Higher recall to the right, higher throughput at the top.');
+      data=points.slice();
+      note=t('每行对应图中一个配置。绿色表示当前筛选范围内的前沿。','One row per plotted configuration. Green marks the filtered frontier.');
       help=t('召回率门槛须 12 轮全部达标。延迟单位为 µs。','Recall thresholds must hold in all 12 rounds. Latencies in µs.');
       [t('性能','Performance'),t('资源','Resources'),t('统计','Statistics')].forEach((v,i)=>
         button(metrics,v,i===metric,()=>{metric=i;sort='qps';direction=-1}));
       columns=[['ef','EF',x=>x??t('默认','Default')],['recall','Recall@10',pct],['qps','QPS',fmt],
         ...[[['p50','P50 µs'],['p95','P95 µs'],['p99','P99 µs']],
           [['server_cores',t('等效核','Cores')],['pss_mib','PSS MiB'],['client_busy',t('客户端 %','Client %')],['scale',t('较上档并发','vs prior clients'),x=>fmt(x,2)+'×']],
-          [['low',t('95% CI 下限','95% CI low'),fmt],['high',t('95% CI 上限','95% CI high'),fmt],['aa_qps','A/A QPS %'],['aa_p99_us','A/A P99 %'],['targets',t('达标','Target'),x=>x.length?Math.max(...x)*100+'%':'—']]][metric]];
+          [['min_recall',t('最低召回率','Min recall'),pct],['low',t('95% CI 下限','95% CI low'),fmt],['high',t('95% CI 上限','95% CI high'),fmt],['aa_qps','A/A QPS %'],['aa_p99_us','A/A P99 %'],['targets',t('达标','Target'),x=>x.length?Math.max(...x)*100+'%':'—']]][metric]];
     }else{
       data=resources.filter(r=>r.cpu===(fixed?cpus.at(-1):cpu));
       columns=[['api','API',x=>x.toUpperCase()],...[
-        [['seconds',t('构建秒数','Build (s)')],['memory','PSS MiB']],
-        [['memory','PSS MiB'],['peak',t('峰值 MiB','Peak MiB')]],
-        [['sustained','QPS',fmt]],
-        [['recovery','SIGKILL',x=>x==='passed'?t('通过','Passed'):t('不支持','Unsupported')],['restart',t('重启与校验 (s)','Restart & verify (s)')]]
-      ][scene-4]];
-      note=[t('三次独立构建的中位数','Median of three independent builds'),t('构建后 PSS 中位数和采样峰值','Median post-build PSS and sampled peak'),
-        cpus.at(-1)+' CPU · 300 s',cpus.at(-1)+' CPU · SIGKILL'][scene-4];
-      help=scene===7?t('验证进程终止后的恢复，不模拟断电。','Tests process termination, not power loss.'):'';
+        [['seconds',t('构建 (s)','Build (s)')],['inserts',t('写入向量/s','Vectors/s'),fmt],['memory','PSS MiB'],['peak',t('采样峰值 MiB','Peak MiB')]],
+        [['ef','EF',x=>x??t('默认','Default')],['sustained','QPS',fmt],['avg_recall','Recall@10',pct],['worst_p99',t('最差分段 P99 µs','Worst block P99 µs')]],
+        [['recovery','SIGKILL',x=>x==='passed'?t('通过','Passed'):t('不支持','Unsupported')],['restart',t('重启与校验 (s)','Restart & verify (s)'),x=>fmt(x,4)]]
+      ][scene-1]];
+      note=[t('三次独立构建的中位数。写入速率只计写入阶段。','Medians across three builds. Insert rate covers insertion only.'),
+        cpus.at(-1)+' CPU · 300 s · '+t('单连接 · 每库独立选择 EF','One connection · EF chosen per service'),
+        cpus.at(-1)+' CPU · SIGKILL · '+t('独立小样本，8 条四维向量','Separate fixture of eight 4D vectors')][scene-1];
+      help=[t('PSS 为服务进程内存，峰值取三次构建中的最大采样值。','Process PSS with the highest sampled peak across builds.'),
+        t('每段约 10 秒。表中召回率按请求数加权。仅测首次构建，不能代表长期稳定性。','Approx. 10 s blocks. Recall is weighted by query count. Short run on the first build only.'),
+        t('验证写入、更新、删除在进程终止后能否恢复。耗时包含重启与校验，不代表完整数据集恢复时间或断电恢复能力。','Checks inserts, updates and deletion after process termination. Timing covers restart and verification of this fixture only. Power loss was not tested.')][scene-1];
     }
+    find('.bench-legend').hidden=!query;
+    find('figure').hidden=!points.length&&scene!==2;
+    renderChart=()=>scene===2?timeline(svg,tip,data,metric,trends[metric]):plot(svg,tip,points,t);
+    renderChart();
     find('[data-note]').textContent=note;
     find('[data-help]').textContent=help;
-    find('figure').hidden=!points.length;
-    plot(svg,tip,points,t);
+
     find('[data-selection]').textContent=data.length?
       t('显示 '+data.length+' 行','Showing '+data.length+' rows')+(query?' · '+points.length+t(' 个测量点',' points'):''):
       t('没有符合条件的结果，请切换召回率或 EF。','No matches. Change recall or EF.');
@@ -140,6 +153,8 @@ export function mount(section){
   };
 }
 function plot(svg,tip,points,t){
+  svg.onpointermove=svg.onpointerleave=svg.onclick=null;
+  svg.setAttribute("aria-label","Recall@10 × QPS");
   tip.hidden=true;
   svg.replaceChildren();
   const w=svg.clientWidth,h=svg.clientHeight;
@@ -203,4 +218,56 @@ function plot(svg,tip,points,t){
     dot.onblur=()=>tip.hidden=true;
   }
   svg.onclick=e=>{if(e.target.localName!=='circle')tip.hidden=true};
+}
+
+function timeline(svg,tip,rows,metric,title){
+  tip.hidden=true;
+  svg.replaceChildren();
+  const w=svg.clientWidth,h=svg.clientHeight;
+  if(!w)return;
+  const series=rows.map(r=>{
+    let elapsed=0;
+    return r.blocks.map(b=>{
+      elapsed+=b.seconds;
+      return [elapsed,[b.count/b.seconds,b.recall*100,b.p99_us,b.pss_kib/1024][metric]];
+    });
+  });
+  const values=series.flat().map(p=>p[1]).filter(Number.isFinite);
+  if(!values.length)return;
+  const max=metric===1?100:Math.max(...values)*1.04||1;
+  const duration=Math.max(...series.map(s=>s.at(-1)[0]));
+  const x=v=>68+(w-91)*v/duration,y=v=>h-88-(h-116)*v/max;
+  function node(tag,attrs,text){
+    const el=document.createElementNS(svg.namespaceURI,tag);
+    for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);
+    if(text)el.textContent=text;
+    svg.append(el);
+  }
+  for(let i=0;i<=4;i++){
+    const v=max*i/4;
+    node('path',{d:'M68 '+y(v)+'H'+(w-23),class:'grid'});
+    node('text',{x:61,y:y(v)+4,'text-anchor':'end'},fmt(v,1)+(metric===1?'%':''));
+    if(w>460||i%2===0)node('text',{x:x(duration*i/4),y:h-68,'text-anchor':'middle'},fmt(duration*i/4)+'s');
+  }
+  const colors=['#087358','#5d54c4','#bd541a','#1074af','#ae396e','#69722c'];
+  series.forEach((s,i)=>{
+    const color=colors[i%colors.length];
+    const coords=s.filter(p=>Number.isFinite(p[1]));
+    node('polyline',{points:coords.map(([a,b])=>x(a)+','+y(b)).join(' '),fill:'none',stroke:color,'stroke-width':2});
+    const left=4+i%3*(w/3),top=h-40+20*Math.floor(i/3);
+    node('rect',{x:left,y:top-8,width:9,height:9,fill:color});
+    node('text',{x:left+13,y:top},label(rows[i]));
+  });
+  svg.setAttribute('aria-label',title);
+  svg.onpointermove=svg.onclick=e=>{
+    const time=Math.max(0,(e.clientX-svg.getBoundingClientRect().left-68)/(w-91)*duration);
+    tip.replaceChildren();tip.hidden=false;
+    add(tip,'strong',title);add(tip,'small',fmt(series[0].find(p=>p[0]>=time)?.[0]??duration,1)+'s');
+    series.forEach((s,i)=>{
+      const value=(s.find(p=>p[0]>=time)||s.at(-1))[1];
+      add(tip,'span',label(rows[i]));add(tip,'b',Number.isFinite(value)?fmt(value,2)+(metric===1?'%':''):'—');
+    });
+    tip.style.top='8px';tip.style.left=time>duration/2?'6px':(tip.parentNode.clientWidth-tip.offsetWidth-6)+'px';
+  };
+  svg.onpointerleave=()=>tip.hidden=true;
 }

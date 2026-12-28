@@ -541,6 +541,9 @@ class Checks(unittest.TestCase):
             payload = json.loads(html.split('<script type="application/json">')[1].split("</script>")[0])
             self.assertEqual(payload["rows"][0]["name"], "fixture")
             self.assertEqual(payload["resources"][0]["cpu"], 1)
+            self.assertEqual(payload["rows"][0]["min_recall"], 1)
+            self.assertEqual(payload["resources"][0]["avg_recall"], 1)
+            self.assertEqual(len(payload["resources"][0]["blocks"]), 30)
             self.assertEqual(len((dst / "vectors.csv").read_text().splitlines()), 2)
             self.assertTrue((dst / "vectors.js").is_file())
             if not legacy:

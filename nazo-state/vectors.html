@@ -1,22 +1,26 @@
 <section data-page="vectors" data-benchmark>
   <div class="bench-head">
     <div><h2 data-en="Vector retrieval">向量检索</h2><p data-dataset></p></div>
-    <a download class="bench-export" href="vectors.csv"><span data-en="Download CSV">下载 CSV</span> ↓</a>
+    <a download class="bench-export" href="vectors.csv"><span data-en="Query CSV">查询 CSV</span> ↓</a>
   </div>
   <div class="bench-facts"></div>
+  <div class="bench-tabs" data-views></div>
   <div class="bench-layout">
     <aside class="bench-rail">
       <div data-browser>
-        <div class="bench-head"><h3 id="vector-title" data-en="Scenarios">测试场景</h3><button data-close aria-label="Close">×</button></div>
+        <div class="bench-head"><h3 id="vector-title" data-en="Options">查看选项</h3><button data-close aria-label="Close">×</button></div>
         <div data-choices></div>
       </div>
     </aside>
     <dialog aria-labelledby="vector-title"></dialog>
     <div class="bench-main" data-view="compare">
       <div class="bench-head"><h3 data-current aria-live="polite"></h3>
-        <button class="bench-picker" aria-haspopup="dialog" data-en="Scenarios ▾">选择场景 ▾</button>
+        <button class="bench-picker" aria-haspopup="dialog" data-en="Options ▾">切换视图 ▾</button>
       </div>
       <div data-variants></div>
+      <label class="bench-info" data-limit><span data-en="Minimum recall in every round (%)">每轮最低召回率 (%)</span>
+        <input type="number" min="0" max="100" step="any" style="width:7em" placeholder="0–100">
+      </label>
       <p class="bench-info" data-note></p>
       <figure>
         <div class="bench-legend"><span>QPS ↑ · Recall@10 →</span><span data-en="Observed frontier">观测前沿</span></div>

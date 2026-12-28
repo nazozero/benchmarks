@@ -81,6 +81,7 @@ def summary(rounds, aa):
             for a, i in zip(aa, CONTROLS)
         )
     out["client_busy"] = max(r["client_busy"] for r in rounds)
+    out["min_recall"] = min(r["recall"] for r in rounds)
     out["targets"] = [t for t in TARGETS if min(r["recall"] for r in rounds) >= t]
     out["server_cores"] = st.median(r["server_cores"] for r in rounds)
     out["pss_mib"] = st.median(r["pss_kib"] for r in rounds) / 1024
@@ -144,7 +145,7 @@ def audit_window(r, plan, clients, round_no=None):
         )
     for ids in r["hits"]:
         require(
-            len(ids) == len(set(ids)) == 10
+            len(ids) == len(set(ids)) == len(plan["expected"][0])
             and all(type(i) is int and 0 <= i < plan["count"] for i in ids),
             "invalid neighbors",
         )
@@ -535,12 +536,16 @@ def render(src, out):
                 continue
             builds = item["builds"]
             entry = dict(name=name, cpu=cpu, api=item["api"],
+                         inserts=st.median(plan["count"] * 1e9 / b["insert_ns"] for b in builds),
                          seconds=st.median(b["load_and_probe_ns"] for b in builds) / 1e9,
                          memory=st.median(b["pss_kib"] for b in builds) / 1024,
                          peak=max(b["sampled_peak_pss_kib"] for b in builds) / 1024)
             if "stability" in item:
                 blocks = item["stability"]["blocks"]
-                entry.update(sustained=sum(x["count"] for x in blocks) / sum(x["seconds"] for x in blocks),
+                entry.update(blocks=blocks, ef=item["stability"].get("ef"),
+                             avg_recall=sum(b["recall"] * b["count"] for b in blocks) / sum(b["count"] for b in blocks),
+                             worst_p99=max(b["p99_us"] for b in blocks),
+                             sustained=sum(x["count"] for x in blocks) / sum(x["seconds"] for x in blocks),
                              recovery=item["recovery"]["status"],
                              restart=item["recovery"].get("restart_and_verify_ns", 0) / 1e9 or None)
             resources.append(entry)
@@ -551,7 +556,7 @@ def render(src, out):
         with (out / "vectors.csv").open("w", newline="", encoding="utf8") as stream:
             writer = csv.writer(stream)
             metrics = ("qps", "recall", "p50_us", "p95_us", "p99_us")
-            extra = ("server_cores", "pss_mib", "client_busy", "aa_qps", "aa_p99_us", "scale")
+            extra = ("min_recall", "server_cores", "pss_mib", "client_busy", "aa_qps", "aa_p99_us", "scale")
             writer.writerow(["service", "cpu", "clients", "ef", "highest_target_met",
                              *(m + suffix for m in metrics for suffix in ("", "_low", "_high")), *extra])
             for r in rows:
