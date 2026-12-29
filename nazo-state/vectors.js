@@ -1,4 +1,4 @@
-import {names} from './measurements/chart.js?v=12';
+import {names} from './measurements/chart.js?v=13';
 
 const unique = values => [...new Set(values)].sort((a,b)=>a-b);
 const fmt = (x,d=0) => x.toLocaleString('en-US',{maximumFractionDigits:d});
@@ -233,7 +233,7 @@ export function mount(section){
     }
     const facts=find('.bench-facts');
     facts.replaceChildren();
-    for(const [n,title] of [[new Set(rows.map(r=>r.name)).size,t('实测数据库','Measured services')],[rows.length,t('测量点','Points')],[3,t('独立建索引','Index builds')],[12,t('轮次','Rounds')]]){
+    for(const [n,title] of [[new Set(rows.map(r=>r.name)).size,t('参测版本','Versions')],[rows.length,t('测量点','Points')],[3,t('独立建索引','Index builds')],[12,t('轮次','Rounds')]]){
       const card=add(facts,'div');add(card,'strong',n);add(card,'span',title);
     }
     draw();

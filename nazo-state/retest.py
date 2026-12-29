@@ -66,3 +66,28 @@ def describe(resp):
             links = " · ".join(f'<a download href="{folder}/{name}">{name}</a>' for name in increments.PROOFS)
             cards.append(f'<article class="seal"><h3>nazo-state {version[1:]} · RFC 3161</h3><code>{seal}</code><p>{links}</p></article>')
     return "".join(cards)
+
+
+def comparison(rows, folder):
+    import json
+    from statistics import geometric_mean
+    modes = json.loads((folder/'fleet.json').read_bytes())
+    parts = ['<h3>nazo-state · 0.2.2 → 0.2.3</h3>',
+             '<div class="wrap"><table><thead><tr><th>', bi("模式","Mode"), '</th><th>',
+             bi("场景","Cases"), '</th><th>', bi("吞吐量","Throughput"),
+             '</th><th>P50</th><th>P99</th></tr></thead><tbody>']
+    for mode in ('memory','everysec','always'):
+        old,new = [({r['case']:r for r in rows if r['db']==db and r['status']=='measured'}
+                    if mode=='memory' else modes[db]['modes'][mode]['cases'])
+                   for db in ('nazo022','nazo023')]
+        require(old.keys()==new.keys() and old,'mismatched release cases')
+        label=bi("内存","Memory") if mode=='memory' else mode
+        parts.append(f'<tr><th>{label}</th><td>{len(old)}</td>')
+        for metric in ('ops_s','p50_us','p99_us'):
+            change=geometric_mean(new[k][metric]/old[k][metric] for k in old)-1
+            parts.append(f'<td>{change:+.2%}</td>')
+        parts.append('</tr>')
+    parts.extend(['</tbody></table></div><p>',bi(
+        "逐项计算新版与旧版的比值，再取几何平均。吞吐量越高越好，延迟越低越好。两版 everysec 都使用 ack-after-write no。",
+        "Each column shows the geometric mean of per-workload ratios, expressed as a change. Higher throughput and lower latency are better. Both everysec runs used ack-after-write no."),'</p>'])
+    return ''.join(parts)

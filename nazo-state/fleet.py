@@ -518,12 +518,12 @@ def report(dst,plans,extra=None):
 def render(resp):
     from html import escape
     from pages import replace
-    replace(resp/'methods.html','</section>', '''<p data-en="The 3 s windows above apply to memory mode. At the maximum CPU tier, everysec uses 8 s and always uses 5 s. Each supported scenario has 12 scored rounds and two A/A repeats. Each mode also runs a separate 5-minute MIX outside the composite.">上述 3 秒窗口用于内存模式。持久化在最高核数档测量，everysec 每窗 8 秒，always 每窗 5 秒。每项 12 轮另加两次 A/A 对照。各模式另测 5 分钟持续混合读写，不计入综合前沿。</p>
+    replace(resp/'methods.html','</section>', '''<h3 data-en="Persistence and recovery">持久化与恢复</h3><p data-en="The 3 s windows above apply to memory mode. At the maximum CPU tier, everysec uses 8 s and always uses 5 s. Each supported scenario has 12 scored rounds and two A/A repeats. Each mode also runs a separate 5-minute MIX outside the composite.">上述 3 秒窗口用于内存模式。持久化在最高核数档测量，everysec 每窗 8 秒，always 每窗 5 秒。每项 12 轮另加两次 A/A 对照。各模式另测 5 分钟持续混合读写，不计入综合前沿。</p>
 <p data-en="Services can move between matched hosts at committed window boundaries. Services on the same host take turns. CPU and memory baselines must be within a factor of 1.25 of the fleet median, storage within a factor of 2. Host differences can still affect results. Recovery measures process termination, not power loss.">各库可在完成窗口并保存检查点后迁移至同规格机器，同机服务按窗口轮换。CPU 和内存基线与组内中位数的比值须在 0.8–1.25 之间，存储须在 0.5–2 之间。机器个体差异仍可能影响结果。恢复测试模拟进程终止，不模拟断电。</p></section>''')
     root=resp/'measurements'
     hosts=json.loads((root/'fleet.json').read_bytes())
     if any('warmup_change' in h for h in hosts.values()):
-        replace(resp/'methods.html','</section>', '<p data-en="Warmup requests run for 1 s. After the signed amendment, outstanding requests can drain until 3 s total (previously 1.15 s). Measurement limits are unchanged.">预热发压 1 秒。签名变更后，允许在总计 3 秒内收尾（此前为 1.15 秒）。正式计时标准不变。</p></section>')
+        replace(resp/'methods.html','</section>', '<h3 data-en="Run notes">执行记录</h3><p data-en="Warmup requests run for 1 s. After the signed amendment, outstanding requests can drain until 3 s total (previously 1.15 s). Measurement limits are unchanged.">预热发压 1 秒。签名变更后，允许在总计 3 秒内收尾（此前为 1.15 秒）。正式计时标准不变。</p></section>')
     if any(h.get('cpu_change') for h in hosts.values()):
         replace(resp/'methods.html','</section>', '<p data-en="Following a signed accounting change, remaining persistence windows for Kevy, KeyDB, Redis and Valkey include server child processes via cgroup v2. Other windows use process CPU time.">签名计量变更后，Kevy、KeyDB、Redis 和 Valkey 后续持久化窗口通过 cgroup v2 计入服务端子进程。其余窗口使用进程 CPU 时间。</p></section>')
     initial=next(iter(hosts.values())).get('stages',[])

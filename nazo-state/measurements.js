@@ -502,7 +502,7 @@ export function mount(section,memory){
   for(const table of section.querySelectorAll('[data-view]:not([data-view=compare]) table'))prepareTable(table);
   section.renderMetrics=translate=>{
     say=translate;
-    const labels={compare:say('性能对比','Compare'),stable:say('稳定性','Stability'),recovery:say('崩溃恢复','Recovery'),machine:say('机器与检查点','Host & checkpoints'),ack:say('确认策略补测','ACK follow-up')};
+    const labels={compare:say('对比','Compare'),stable:say('稳定性','Stability'),recovery:say('崩溃恢复','Recovery'),machine:say('硬件配置','Hardware'),ack:say('写入确认','Write ACK')};
     find('[data-views]').hidden=views.length===1;
     tabs('[data-views]',Object.fromEntries(views.map(v=>[v.dataset.view,labels[v.dataset.view]])),view,k=>{view=k;section.renderMetrics(say)});
     for(const v of views)v.hidden=v.dataset.view!==view;

@@ -563,16 +563,15 @@ def describe(out):
 <p data-en="Each service is repeated once per half for each sampled scenario. Shown are medians across scenarios of the two same-round symmetric percentage differences. Lower means more consistent. Repeats do not enter performance scores.">每项每库前后半程各复测一次。同轮两次测量之差的绝对值除以两者均值，先取两次对照的中位数，再取跨场景中位数。越低越稳定。复测不计入性能指标。</p>
 <div class="wrap"><table><thead><tr><th data-en="Server">服务</th><th data-en="Cases">场景数</th><th data-en="Throughput">吞吐量</th><th>P99</th></tr></thead><tbody>"""
         replace(resp/'analysis.html','</section>',block+''.join(summary)+'</tbody></table></div></section>')
-    replace(result,'AMD EPYC 9K84 · 48 vCPU · 92.31 GiB RAM · Linux 6.12',header)
+    replace(result,'AMD EPYC 9K84 · 48 vCPU · 92.31 GiB RAM · Linux 6.12',
+            escape(env['cpu'].split(' Processor')[0])+f" · {env['logical']} vCPU · {env['ram_mib']/1024:.1f} GiB")
     for old,new in [('8',services),('19',count),('2,736',f'{n:,}')]:
         replace(result,'<strong>'+old+'</strong>',f'<strong>{new}</strong>')
     replace(result,'Windows incl. controls','Measured windows')
     replace(result,'窗口（含对照）','正式窗口（不含对照）')
-    replace(result,'Dragonfly reported a 72.6 GiB memory limit. ','')
-    replace(result,'Dragonfly 报告约 72.6 GiB 内存上限，','')
-    replace(resp/'index.html','使用同一个 memtier 客户端，逐个测量独立服务端的 RESP2 闭环请求。','按场景统一客户端、资源预算和测量参数，逐个测量 RESP2 闭环请求。')
+    replace(resp/'index.html','使用同一个 memtier 客户端，逐个测量独立服务端的 RESP2 闭环请求。','按负载比较吞吐量、P99 和资源消耗。')
     replace(resp/'index.html','Measure RESP2 closed-loop requests against one server at a time with the same memtier client.',
-            'Each scenario uses the same client and resource budget across services.')
+            'Compare throughput, P99 latency and resource use by workload.')
     for old,new in [('8 servers',str(services)+' servers'),('八库实测',str(services)+' 库实测')]:
         replace(out/'index.html',old,new)
     replace(resp/'analysis.html','19 workload and vCPU combinations','shared workload and vCPU combinations')
@@ -582,17 +581,18 @@ def describe(out):
     threads=cases(env['server'],env['client'])[0]['threads']
     methods=resp/'methods.html'
     placement='' if (folder/'fleet.json').exists() else '<p data-en="Measurements from independent instances of the same specification.">采用同规格独立实例执行。</p>'
-    methods.write_text(f"""<section data-page="methods"><h2 data-en="Methods">测试方法</h2><p>{header}</p>
+    methods.write_text(f"""<section data-page="methods"><h2 data-en="Methods">测试方法</h2><h3 data-en="Hardware and CPU allocation">硬件与核数分配</h3><p>{header}</p>
 {placement}
-<p data-en="Server / client vCPU">服务端 / 客户端 vCPU</p>{len(env['server'])} / {len(env['client'])}
+<p data-en="Server / client vCPU · {len(env['server'])} / {len(env['client'])}">服务端 / 客户端 vCPU · {len(env['server'])} / {len(env['client'])}</p>
 <p data-en="Server tiers (vCPU) · {levels}">服务端档位（vCPU）· {levels}</p>
 <p data-en="The 128-connection memtier workloads use {threads} workers. Server and client use separate physical cores as reported by Linux.">128 连接的 memtier 负载使用 {threads} 个工作线程。服务端和客户端按 Linux 报告的物理核隔离。</p>
+<h3 data-en="Timing and clients">计时与客户端</h3>
 <p data-en="Each case uses 12 rounds, 1 s warmup, 0.1 s settle and {seconds} s measurement. Controls are excluded.">
 每项 12 轮，预热 1 秒，间隔 0.1 秒，测量 {seconds} 秒。重复对照不进入中位数。</p>
 <p data-en="Base cases use memtier. Extended cases use 128 independent RESP2 connections, one outstanding request per connection, and validate each reply. Only scored commands count toward throughput and latency. Elapsed time includes maintenance commands.">
 基础场景使用 memtier。扩展场景使用 128 条独立 RESP2 连接，各连接同时仅有一个在途请求，逐条校验响应。辅助操作耗时计入总时间，不计入请求数和延迟分位数。</p>
 <p data-en="Each CPU tier uses one frozen server thread setting across all scored workloads. The signed plan records calibration trials and selected counts.">每个核数档的所有正式负载共用同一套服务端线程设置。签名计划记录各次校准和选择结果。</p>
-<p data-en="Client thread utilization above 95% is recorded in the CSV. It does not exclude measurements from the chart.">客户端最忙线程超过 95% 时在 CSV 中记录，实测值照常进入观测图。</p>
+<p data-en="The CSV flags runs where the busiest client thread exceeded 95% utilization.">CSV 标记了客户端最忙线程利用率超过 95% 的场景。</p>
 <p data-en="Only fully supported cases enter the composite. The source column in the CSV identifies the signed completion manifest.">
 综合前沿仅使用所有服务共同支持的场景。CSV 的 source 列对应证据页的完成清单摘要。</p></section>""",encoding='utf8')
     extra='<h3 data-en="Additional workloads">新增场景</h3><div class="wrap"><table><thead><tr><th>RESP</th><th data-en="Cycle">执行顺序</th><th data-en="Scored">计入指标</th></tr></thead><tbody>'
@@ -611,10 +611,12 @@ def describe(out):
     if (resp/'retest').exists():
         import retest
         evidence+=retest.describe(resp)
+        if (resp/'ack023').exists() and '<!-- release-comparison -->' in (resp/'analysis.html').read_text():
+            replace(resp/'analysis.html','<!-- release-comparison -->',retest.comparison(rows,folder))
         evidence=evidence.replace('<h3>nazo ·','<h3>nazo-state 0.1.2 ·')
         replace(result,'data-en="Databases">数据库','data-en="Versions">参测版本')
-        replace(out/'index.html',f'{services} servers',f'8 databases · {services} versions')
-        replace(out/'index.html',f'{services} 库实测',f'8 库 · {services} 个版本')
+        replace(out/'index.html',f'{services} servers','8 databases')
+        replace(out/'index.html',f'{services} 库实测','8 个数据库')
         for key,version in [('nazo','0.1.2'),('nazo020','0.2.0'),('nazo022','0.2.2'),('nazo023','0.2.3')]:
             if key in ('nazo022','nazo023') and not (resp/('retest'+key[-3:])).exists():
                 continue
