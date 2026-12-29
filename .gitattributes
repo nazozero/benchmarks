@@ -4,3 +4,10 @@ resp/measurements/** -text
 resp/vector/** -text
 correctness/supplement/** -text
 resp/retest/** -text
+correctness/retest023/** -text
+resp/retest023/** -text
+resp/scaling023/** -text
+resp/ack023/** -text
+resp/vector023/** -text
+resp/high023/** -text
+resp/arxiv023.zip -text
