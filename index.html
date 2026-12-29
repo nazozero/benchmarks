@@ -1,10 +1,15 @@
 <!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>首页 · nazozero / benchmarks</title>
-<meta name="description" content="RESP 数据库正确性验证与可复现性能测试。公开方法、逐项结果与 Linux 运行指南。">
-<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./site.css?v=13">
-<script defer src="./site.js?v=21"></script>
+<title>RESP Benchmarks · 八款数据库实测</title>
+<meta name="description" content="比较 Redis、Valkey、KeyDB、Dragonfly、Garnet、Kevy、KiviDB 和 nazo-state 的性能与命令行为，查看向量检索结果。">
+<meta property="og:title" content="RESP Benchmarks · 八款数据库实测">
+<meta property="og:description" content="比较 Redis、Valkey、KeyDB、Dragonfly、Garnet、Kevy、KiviDB 和 nazo-state 的性能与命令行为，查看向量检索结果。">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://nazozero.github.io/benchmarks/">
+<link rel="canonical" href="https://nazozero.github.io/benchmarks/">
+<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./site.css?v=14">
+<script defer src="./site.js?v=22"></script>
 </head><body data-section="0">
 <header class="top"><div class="container bar">
 <a class="brand" href="./"><img src="./mark.svg" width="32" height="32" alt="">nazozero <span>/</span> <b>benchmarks</b></a>
@@ -14,22 +19,28 @@
 <main><div class="hero"><div class="container intro"><div>
 <div class="crumb"><svg viewBox="0 0 20 20" width="17" height="17" stroke="currentColor" stroke-width="1.7" fill="none"><circle cx="5" cy="4" r="2"/><circle cx="5" cy="16" r="2"/><circle cx="15" cy="4" r="2"/><path d="M5 6v8M15 6c0 6-10 2-10 8"/></svg>main <span>/</span> nazo-state</div>
 <h1>RESP <em>Benchmarks</em></h1>
-<p><span data-en="Check database behavior and explore performance under different workloads. Find reproducible tests, methods and published results here.">验证数据库的命令行为，了解不同负载下的性能。这里提供可复现的测试工具、方法和公开结果。</span></p>
-<div class="actions"><a class="btn primary" href="correctness/"><span data-en="Read the report">查看正确性报告</span> <span>→</span></a><a class="btn ghost" href="guide/"><code>&gt;_</code> <span data-en="Run the tests">开始测试</span></a></div></div>
+<p><span data-en="Compare eight RESP databases. Explore throughput, tail latency and vector recall, or look up how a command behaves.">八款 RESP 数据库的实测结果。比较吞吐与尾延迟，查看向量召回率，逐条核对命令行为。</span></p>
+<div class="actions"><a class="btn primary" href="resp/"><span data-en="Compare performance">查看性能对比</span> →</a><a class="btn ghost" href="resp/#vectors"><span data-en="Vector search">向量检索</span> ↗</a></div></div>
 <img class="art" src="stack.svg" alt="" width="560" height="385"></div></div>
 <div class="container home">
-<div class="heading"><h2><span data-en="Test suites">测试项目</span></h2><a href="https://github.com/nazozero/benchmarks/tree/main/nazo-state"><span data-en="Browse source">浏览源码</span> ↗</a></div>
-<div class="cards">
-<article><div class="between"><div class="icon"><svg viewBox="0 0 24 24"><path d="M12 2 3 6v6q0 6 9 10 9-4 9-10V6Z M8 12l3 3 5-6"/></svg></div><span class="state muted"><span data-en="Historical results">历史报告</span></span></div>
-<h3><span data-en="Correctness">正确性验证</span></h3>
-<p><span data-en="Inspect RESP2 and RESP3 replies, state changes, concurrency and crash recovery.">检查 RESP2 与 RESP3 回复、命令执行后的状态、并发行为和崩溃恢复。</span></p>
-<div class="meta"><span data-en="8 services · 283 checks per service">8 个服务 · 每个服务 283 项检查</span></div>
-<div class="links"><a href="correctness/"><span data-en="Read report">阅读报告</span> →</a><a href="correctness/#cases"><span data-en="Compare cases">逐项对照</span></a><a href="cases.csv" download>CSV ↓</a></div></article>
+<div class="heading"><h2><span data-en="Results">实测报告</span></h2><a href="https://github.com/nazozero/benchmarks/tree/main/nazo-state"><span data-en="Browse source">浏览源码</span> ↗</a></div>
+<div class="cards suites">
 <article><div class="between"><div class="icon violet"><svg viewBox="0 0 24 24"><path d="M3.5 18a10 10 0 1 1 17 0M12 15l4-7M6 13h1m10 0h1M9 18h6"/></svg></div><span class="state muted"><span data-en="No results yet">暂无实测结果</span></span></div>
 <h3><span data-en="Performance">性能基准</span></h3>
 <p><span data-en="Compare throughput, tail latency, CPU time and memory use under the same vCPU budget.">在相同的 vCPU 预算下，比较吞吐量、尾延迟、CPU 时间与内存开销。</span></p>
 <div class="meta"><span data-en="CPU scaling · Workload and composite frontiers">单核与多核 · 单项与综合帕累托分析</span></div>
 <div class="links"><a href="resp/#methods"><span data-en="Explore methods">了解测试方法</span> →</a><a href="guide/#performance"><span data-en="Run all eight">运行八库测试</span></a></div></article>
+<article><div class="between"><div class="icon"><svg viewBox="0 0 24 24"><path d="M3 3v18h18M6 16l5-5 4 2 6-9"/><circle cx="15" cy="13" r="2"/></svg></div><span class="state">GloVe · arXiv</span></div>
+<h3><span data-en="Vector search">向量检索</span></h3>
+<p><span data-en="Choose a recall target and compare query speed, index build time and memory use.">选定召回率，比较查询速度、索引构建时间和内存用量。</span></p>
+<div class="meta">100D / 768D · Recall@10 / 100</div>
+<div class="links"><a href="resp/#vectors"><span data-en="Explore results">查看检索结果</span> →</a><a href="guide/#vector-run"><span data-en="Run tests">运行指南</span></a></div></article>
+<article><div class="between"><div class="icon"><svg viewBox="0 0 24 24"><path d="M12 2 3 6v6q0 6 9 10 9-4 9-10V6Z M8 12l3 3 5-6"/></svg></div><span class="state muted"><span data-en="Historical results">历史报告</span></span></div>
+<h3><span data-en="Correctness">正确性验证</span></h3>
+<p><span data-en="Inspect RESP2 and RESP3 replies, state changes, concurrency and crash recovery.">检查 RESP2 与 RESP3 回复、命令执行后的状态、并发行为和崩溃恢复。</span></p>
+<div class="meta"><span data-en="8 services · 283 checks per service">8 个服务 · 每个服务 283 项检查</span></div>
+<div class="links"><a href="correctness/"><span data-en="Read report">阅读报告</span> →</a><a href="correctness/#cases"><span data-en="Compare cases">逐项对照</span></a><a href="cases.csv" download>CSV ↓</a></div></article>
+
 </div>
 <div class="quick"><div><h2><span data-en="Get the repository">从仓库开始</span></h2><p><span data-en="Clone the tools, then check your Linux host and installed servers.">克隆工具后，先检查 Linux 环境和可用的服务端。</span></p></div><a class="btn" href="guide/"><span data-en="Open run guide">打开运行指南</span> →</a>
 <div class="terminal"><code>git clone --depth 1 https://github.com/nazozero/benchmarks.git</code><button class="copy"><span data-en="Copy">复制</span></button></div></div>

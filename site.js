@@ -146,14 +146,49 @@ async function report(main,path,hash){
  const key=link.getAttribute('href').slice(1);
  let section;
  try{
-   section=await data(path+key+'.html?v=25',html=>content(html,'section[data-page="'+key+'"]'));
+   section=await data(path+key+'.html?v=26',html=>content(html,'section[data-page="'+key+'"]'));
+   if(key==='trust'&&!section.querySelector('.receipt')){
+     const groups=new Map();
+     for(const card of section.querySelectorAll('article.seal')){
+       const title=card.querySelector('h3');
+       if(!title)continue;
+       const detail=document.createElement('details'),summary=document.createElement('summary');
+       detail.className='receipt';
+       const file=card.querySelector('a[href]')?.getAttribute('href')||'';
+       if(path===pages[2]){
+         const [zh,en]=file.startsWith('scaling')?['多核与流水线','CPU scaling and pipelines']:
+           file.includes('ack')?['写入确认','Write acknowledgement']:
+           file.endsWith('verification.json')?['早期批次','Earlier batches']:['各库测量记录','Database runs'];
+         if(!groups.has(en)){
+           const group=document.createElement('div'),label=document.createElement('h3');
+           group.className='receipt-group';
+           label.dataset.en=en;label.textContent=zh;
+           group.append(label);groups.set(en,group);
+         }
+         groups.get(en).append(detail);
+         if(!title.hasAttribute('data-en')&&!title.children.length){
+           title.textContent=title.textContent.replace(/ · RFC 3161$/,'').replace(/ · CPU scaling$/,'')
+             .replace(/\b(redis|keydb|kividb|valkey|garnet|dragonfly|kevy)\b/g,k=>({redis:'Redis',keydb:'KeyDB',kividb:'KiviDB',valkey:'Valkey',garnet:'Garnet',dragonfly:'Dragonfly',kevy:'Kevy'})[k]);
+         }
+       }else card.before(detail);
+       summary.append(title);
+       detail.append(summary,card);
+     }
+     const first=groups.get('Database runs');
+     if(first){
+       groups.delete('Database runs');
+       const cards=[...first.querySelectorAll('.receipt')];
+       first.append(...cards.sort((a,b)=>a.querySelector('summary').textContent.localeCompare(b.querySelector('summary').textContent,'en',{numeric:true})));
+     }
+     section.querySelector('h2')?.after(...(first?[first]:[]),...groups.values());
+   }
    if(section.matches('[data-page=vectors][data-benchmark]')&&!section.renderMetrics){
-     const chart=await import(new URL('resp/vectors.js?v=6',root).href);
+     const chart=await import(new URL('resp/vectors.js?v=7',root).href);
      if(!section.renderMetrics)chart.mount(section)
    }else if(section.hasAttribute('data-benchmark')&&!section.renderMetrics){
      const base=new URL('resp/measurements/',root);
      const [chart,rows]=await Promise.all([
-       import(new URL('chart.js?v=12',base).href),
+       import(new URL('chart.js?v=13',base).href),
        data(new URL('summary.json?v=6',base).href,JSON.parse)
      ]);
      if(!section.renderMetrics)chart.mount(section,rows)
