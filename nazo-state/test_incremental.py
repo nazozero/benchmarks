@@ -435,11 +435,18 @@ class Replay(unittest.TestCase):
             latest=(self.site/'resp/retest022').exists()
             if latest:
                 self.assertEqual(versions['nazo022'],'v0.2.2')
-            self.assertEqual(len({(r['case'],r['db']) for r in rows}),44*(10 if latest else 9))
+            current=(self.site/'resp/retest023').exists()
+            if current:
+                self.assertEqual(versions['nazo023'],'v0.2.3')
+            self.assertEqual(len({(r['case'],r['db']) for r in rows}),44*(9+latest+current))
             hosts=json.loads((folder/'fleet.json').read_bytes())
             ack=json.loads((folder/'ack-no/result.json').read_bytes())
             self.assertEqual(hosts['nazo']['modes']['everysec'],ack['everysec'])
             self.assertNotEqual(hosts['nazo']['original_everysec'],ack['everysec'])
+            if current:
+                corrected=json.loads((folder.parent/'ack023/result.json').read_bytes())['everysec']
+                self.assertEqual(hosts['nazo023']['modes']['everysec'],corrected)
+                self.assertNotEqual(hosts['nazo023']['original_everysec'],corrected)
             self.assertEqual(set(hosts),set(versions))
 
     def test_original(self):
