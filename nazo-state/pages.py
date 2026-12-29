@@ -89,6 +89,9 @@ def build(src, out):
                 block += f'<a download href="measurements/{batch}/{path}">{name}</a> '
             block += '</details></article>'
         replace(out/'resp'/'trust.html','<!-- verified -->','<!-- verified -->'+block)
+    if (src/'resp/scaling.zip').exists():
+        import scaling_report
+        scaling_report.stage(src,out)
     import vector_report
     vector_report.render(src/'resp',out/'resp')
     replace(out/'correctness/index.html','<a href="#notes">','<a href="#vectors"><span data-en="Vectors">向量检索</span></a><a href="#notes">')
