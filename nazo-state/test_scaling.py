@@ -15,6 +15,18 @@ import fleetctl
 import scaling
 
 
+class ReportMerge(unittest.TestCase):
+    def test_distinct_builds_and_duplicate_windows(self):
+        from scaling_report import combine
+        old = dict(db='redis',version='sha256-aaa',case='get',ops_s=10)
+        extra = dict(old,case='set')
+        rebuilt = dict(old,version='sha256-bbb')
+        merged = combine([old],[dict(old,ops_s=20),extra,rebuilt])
+        self.assertEqual(merged,[old,dict(extra,supplemental=True),
+                                 dict(rebuilt,db='redis@sha256-bbb',supplemental=True)])
+        self.assertEqual(len(merged),len({(r['db'],r['case']) for r in merged}))
+
+
 def host(names,slot):
     return dict(slot=slot,members=sorted(names),binaries=dict.fromkeys(names,'x'),
                 campaign='a'*64,modules=[{'Part Number':'A','count':4,'Size':'32 GB','Speed':'4800 MT/s','Type':'DDR5'}],
@@ -230,6 +242,22 @@ class Resume(unittest.TestCase):
             stack.enter_context(patch('audit.sanitize',side_effect=lambda r,*a:dict(row=r)))
             stack.enter_context(patch('increments.windows',return_value=[('001-000-00',case,meta)]))
             stack.enter_context(patch('fleet.jobs',return_value=[('stability',case,meta)]))
+            # Standalone scaling must retain the original signer and replay
+            # committed windows after a failed final host check.
+            standalone=root/'single'
+            standalone.mkdir()
+            single={k:v for k,v in plan.items() if k!='fleet'}
+            with patch('incremental.verify_runtime',side_effect=[None,ValueError('unknown CPU quota')]):
+                with self.assertRaisesRegex(ValueError,'unknown CPU quota'):
+                    list(incremental.run_steps(cfg,single,standalone,'local'))
+            proof=standalone/'increment'
+            original=(proof/'signer.pem').read_bytes()
+            frozen=json.loads((proof/'plan.json').read_bytes())
+            list(incremental.run_steps(cfg,frozen,standalone,'local'))
+            self.assertEqual(calls,[('memory',False)])
+            self.assertEqual(original,(proof/'signer.pem').read_bytes())
+            attest.verify_local(proof/'COMPLETE.json')
+            calls.clear()
             first=incremental.run_steps(cfg,plan,root,dict(epoch=0))
             for _ in range(4):
                 next(first)

@@ -1,4 +1,4 @@
-export const names = {__proto__:null,nazo:'NazoState', nazo020:'nazo-state 0.2.0', nazo022:'nazo-state 0.2.2', redis:'Redis', valkey:'Valkey', keydb:'KeyDB',
+export const names = {__proto__:null,nazo:'NazoState', nazo020:'nazo-state 0.2.0', nazo022:'nazo-state 0.2.2', nazo023:'nazo-state 0.2.3', redis:'Redis', valkey:'Valkey', keydb:'KeyDB',
   kividb:'KiviDB', kevy:'Kevy', dragonfly:'Dragonfly', garnet:'Garnet'};
 const format = n => n.toLocaleString('en-US',{maximumFractionDigits:2});
 const mean = values => values.length === 1 ? values[0] :
@@ -30,7 +30,9 @@ function workload(id, say) {
 export function workloads(rows) {
   const cases=[...new Set(rows.map(r=>r.case))];
   const services=new Set(rows.map(r=>r.db));
-  const common=cases.filter(c=>rows.filter(r=>r.case===c&&r.status!=='unsupported').length===services.size);
+  rows=rows.filter(r=>!r.supplemental);
+  const cohort=new Set(rows.map(r=>r.db));
+  const common=cases.filter(c=>rows.filter(r=>r.case===c&&r.status!=='unsupported').length===cohort.size);
   return {cases,services,common};
 }
 
@@ -197,10 +199,9 @@ export function mount(section,memory){
   const svg=find('svg'), dialog=find('dialog'), search=find('input[type=search]');
   const views=[...section.querySelectorAll('[data-view]')];
   const modes={memory,...JSON.parse(find('[data-persistent]')?.dataset.persistent||'{}')};
-  if(find('[data-scaling]'))modes.scaling=JSON.parse(find('[data-scaling]').dataset.scaling);
   const versions=new Map(memory.map(r=>[r.db,r.version]));
   if(versions.has("nazo020"))names.nazo="nazo-state 0.1.2";
-  for(const db of versions.keys()) if(!Object.hasOwn(names,db))names[db]=db;
+  for(const db of versions.keys()) if(!Object.hasOwn(names,db))names[db]=db.includes('@')?(names[db.split('@')[0]]||db.split('@')[0])+' · '+db.split('@')[1].replace('sha256-','').slice(0,8):db;
   let mode='memory',view='compare',metric='speed',selected='',sort=1,dir=-1;
   let rows,cases,common,points,say=zh=>zh;
   const selections=new Map();
@@ -216,7 +217,7 @@ export function mount(section,memory){
   }
   function title(id){
     if(!id)return say('综合前沿 · '+common.length+' 项共同负载','Composite · '+common.length+' shared workloads');
-    if(mode==='memory'||mode==='scaling')return workload(id,say);
+    if(mode==='memory')return workload(id,say);
     return ({MIX:'MIX · 50% GET / 50% SET · 256 B · P1',READ95:'READ95 · 95% GET · 256 B · P1',
       'LARGE-MIX':'LARGE-MIX · 95% GET · 1 KiB · P1',SET:'SET · 64 B · P16'})[id]||id+' · P1';
   }
@@ -230,7 +231,7 @@ export function mount(section,memory){
   placeBrowser();
   const prefs=new Map();
   function details(id){
-    if(mode!=='memory'&&mode!=='scaling')return {group:mode,label:id};
+    if(mode!=='memory')return {group:mode,label:id};
     const [cpu,family,op,size,keys]=id.split('-');
     const cores=Number(cpu.slice(3));
     const extra=family==='extended';
@@ -252,7 +253,7 @@ export function mount(section,memory){
     history.replaceState(history.state,'',url);
   }
   section.restoreWorkload=params=>{
-    const k=params.get('mode')||'memory';
+    const k=params.get('mode')==='scaling'?'memory':params.get('mode')||'memory';
     if(!Object.hasOwn(modes,k)||!modes[k].length)return;
     mode=k;
     const id=params.get('workload');
@@ -266,7 +267,7 @@ export function mount(section,memory){
     if(id){
       const d=details(id);
       prefs.set(key(id),id);
-      if(d.cores&&(mode==='scaling'||['GET','MIX'].includes(d.label)&&d.group==='base'))prefs.set('cores',d.cores);
+      if(d.cores)prefs.set('cores',d.cores);
       if(d.group==='data')prefs.set('data',d.variant);
     }
   }
@@ -285,13 +286,14 @@ export function mount(section,memory){
   function variants(){
     const box=find('[data-variants]');
     box.replaceChildren();
-    if(!selected||mode!=='memory'&&mode!=='scaling')return;
+    if(!selected||mode!=='memory')return;
     const all=cases.filter(id=>key(id)===key(selected)),d=details(selected);
     for(const [field,label] of [['cores','vCPU'],['variant',say('数据大小','Size')],['clients',say('连接','Clients')],['pipe',say('流水线','Pipeline')]]){
       let pool=all;
       if(field==='pipe')pool=all.filter(id=>details(id).cores===d.cores&&details(id).clients===d.clients&&details(id).variant===d.variant);
       if(field==='clients')pool=pool.filter(id=>details(id).variant===d.variant&&details(id).cores===d.cores);
       const values=[...new Set(pool.map(id=>details(id)[field]))];
+      if(field!=='variant')values.sort((a,b)=>a-b);
       if(values.length<2)continue;
       const line=document.createElement('div');line.className='bench-tabs';
       const caption=document.createElement('span');caption.textContent=label;line.append(caption);
@@ -397,7 +399,7 @@ export function mount(section,memory){
     const peak=Math.max(...points.map(p=>p.x));
     for(const p of sorted){
       const tr=body.insertRow(),th=document.createElement('th');th.scope='row';th.textContent=names[p.db];
-      const version=document.createElement('small');version.textContent=(versions.has('nazo020')&&['nazo','nazo020','nazo022'].includes(p.db)?'':p.version)+(p.threads?' · '+p.threads+say(' 线程',' threads'):'');
+      const version=document.createElement('small');version.textContent=(versions.has('nazo020')&&['nazo','nazo020','nazo022','nazo023'].includes(p.db)?'':p.version)+(p.threads?' · '+p.threads+say(' 线程',' threads'):'');
       th.append(version);tr.append(th);tr.classList.toggle('front',p.front);
       columns.slice(1).forEach(([,get],i)=>{
         const td=tr.insertCell(),v=get(p);
@@ -411,7 +413,7 @@ export function mount(section,memory){
     }
   }
   function draw(){
-    const subset=rows.filter(r=>selected?r.case===selected&&r.status!=='unsupported':common.includes(r.case));
+    const subset=rows.filter(r=>selected?r.case===selected&&r.status!=='unsupported':!r.supplemental&&common.includes(r.case));
     points=summarize(subset,selected);
     for(const p of points){
       const items=subset.filter(r=>r.db===p.db);
@@ -424,16 +426,16 @@ export function mount(section,memory){
     }
     const change=find('[data-release-change]');
     if(change){
-      const latest=versions.has('nazo022');
-      const previous=points.find(p=>p.db===(latest?'nazo020':'nazo'));
-      const current=points.find(p=>p.db===(latest?'nazo022':'nazo020'));
+      const latest=versions.has('nazo022'), next=versions.has('nazo023');
+      const previous=points.find(p=>p.db===(next?'nazo022':latest?'nazo020':'nazo'));
+      const current=points.find(p=>p.db===(next?'nazo023':latest?'nazo022':'nazo020'));
       change.hidden=!(previous&&current);
       if(!change.hidden){
         const delta=(value,base)=>{
           const pct=(value/base-1)*100;
           return (pct>0?'+':'')+format(pct)+'%';
         };
-        change.textContent=(latest?'nazo-state 0.2.0 → 0.2.2 · ':'nazo-state 0.1.2 → 0.2.0 · ')+say('吞吐量 ','Throughput ')+delta(current.x,previous.x)+
+        change.textContent=(next?'nazo-state 0.2.2 → 0.2.3 · ':latest?'nazo-state 0.2.0 → 0.2.2 · ':'nazo-state 0.1.2 → 0.2.0 · ')+say('吞吐量 ','Throughput ')+delta(current.x,previous.x)+
           ' · P50 '+delta(current.p50,previous.p50)+' · P99 '+delta(current.y,previous.y)+
           (mode==='everysec'?' · ack-after-write no':'');
       }
@@ -445,7 +447,7 @@ export function mount(section,memory){
     if(focused)list.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
     const shortcuts=find('[data-shortcuts]');
     shortcuts.replaceChildren(button(say('综合','All'),()=>choose(''),!selected));
-    for(const id of cases.filter(id=>(mode==='memory'||mode==='scaling')?/^cpu\d+-kv-(get|mix|set|read95)-/.test(id):['GET','SET','MIX','READ95'].includes(id))){
+    for(const id of cases.filter(id=>(mode==='memory')?/^cpu\d+-kv-(get|mix|set|read95)-/.test(id):['GET','SET','MIX','READ95'].includes(id))){
       if(cases.find(c=>key(c)===key(id))!==id)continue;
       shortcuts.append(button(details(id).label,()=>choose(prefer(cases.filter(c=>key(c)===key(id)))),!!selected&&key(selected)===key(id)));
     }
@@ -505,7 +507,7 @@ export function mount(section,memory){
     tabs('[data-views]',Object.fromEntries(views.map(v=>[v.dataset.view,labels[v.dataset.view]])),view,k=>{view=k;section.renderMetrics(say)});
     for(const v of views)v.hidden=v.dataset.view!==view;
     if(view!=='compare')return;
-    if(find('[data-modes]'))tabs('[data-modes]',Object.fromEntries(Object.keys(modes).filter(k=>modes[k].length).map(k=>[k,k==='memory'?say('内存','Memory'):k==='scaling'?say('多核扩展性','CPU scaling'):k])),mode,k=>{
+    if(find('[data-modes]'))tabs('[data-modes]',Object.fromEntries(Object.keys(modes).filter(k=>modes[k].length).map(k=>[k,k==='memory'?say('内存','Memory'):k])),mode,k=>{
       mode=k;selected=selections.get(mode)||'';search.value='';remember();section.renderMetrics(say);
     });
     for(const n of section.querySelectorAll('[data-notice]'))n.hidden=n.dataset.notice!==mode;
@@ -516,7 +518,7 @@ export function mount(section,memory){
     const facts=section.querySelectorAll('.bench-facts strong');
     facts[0].textContent=scope.services.size;facts[1].textContent=cases.length;
     if(find('[data-modes]'))facts[3].textContent=format(rows.filter(r=>r.status!=='unsupported').length*Number(facts[2].textContent));
-    find('.bench-export').href='measurements/'+(mode==='memory'?'eight48':mode==='scaling'?'scaling':'persistence')+'.csv';
+    find('.bench-export').href='measurements/'+(mode==='memory'?'eight48':'persistence')+'.csv';
     search.placeholder=say('搜索 GET、16核、P16…','Search GET, 16 vCPU, P16…');
     search.setAttribute('aria-label',search.placeholder);
     draw();

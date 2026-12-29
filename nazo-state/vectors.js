@@ -1,4 +1,4 @@
-import {names} from './measurements/chart.js?v=10';
+import {names} from './measurements/chart.js?v=12';
 
 const unique = values => [...new Set(values)].sort((a,b)=>a-b);
 const fmt = (x,d=0) => x.toLocaleString('en-US',{maximumFractionDigits:d});

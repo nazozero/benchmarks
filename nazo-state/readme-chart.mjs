@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {names, summarize, workloads} from './measurements.js';
 
 const folder = process.argv[2];
-const rows = JSON.parse(readFileSync(join(folder, 'summary.json'), 'utf8'));
+const rows = JSON.parse(readFileSync(join(folder, 'summary.json'), 'utf8')).filter(r=>!r.supplemental);
 const {common, services} = workloads(rows);
 if (services.has("nazo020")) names.nazo = "nazo-state 0.1.2";
 const points = summarize(rows.filter(row => common.includes(row.case)));
@@ -23,7 +23,7 @@ function chart(zh) {
   const note = zh ? '各负载分别以最高吞吐量为 100%、最低 P99 为 1×，再取等权几何平均。'
                   : 'Geometric means across workloads. Each sets peak throughput to 100% and lowest P99 to 1×.';
   const body = points.map(({db, x, y}, i) => {
-    const focus = db === (services.has('nazo022') ? 'nazo022' : services.has('nazo020') ? 'nazo020' : 'nazo');
+    const focus = db === (services.has('nazo023') ? 'nazo023' : services.has('nazo022') ? 'nazo022' : services.has('nazo020') ? 'nazo020' : 'nazo');
     const bar = (left, fraction) =>
       `<rect x="${left}" y="-5" width="194" height="10" rx="5" fill="#e7ecf3"/>
        <rect x="${left}" y="-5" width="${(194 * fraction).toFixed(2)}" height="10" rx="5" fill="${focus ? '#2563eb' : '#8196b0'}"/>`;

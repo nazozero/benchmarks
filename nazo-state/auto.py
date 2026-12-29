@@ -108,7 +108,7 @@ def main():
         parser.error('no preset executables found in PATH; specify --services or --preset')
     if args.incremental:
         import incremental
-        if args.fixed:
+        if args.fixed or args.scaling:
             cfg['disk']=str(Path.cwd())
         incremental.execute(args,cfg,missing)
         return

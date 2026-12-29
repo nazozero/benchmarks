@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -97,6 +98,24 @@ class ScalingArchive(unittest.TestCase):
 
 
 class Matrix(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('rustc'), 'Rust compiler unavailable')
+    def test_reproducible_driver(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            a,b=root/'a',root/'b'
+            a.mkdir()
+            b.mkdir()
+            for d in (a,b):
+                shutil.copyfile(extended.RUST,d/'cycle.rs')
+            env = dict(RESP_RUST_SOURCE_ROOT=str(a))
+            # MSVC otherwise embeds the current timestamp in the PE header.
+            if os.name == 'nt' and 'windows-msvc' in subprocess.check_output(['rustc','-vV'],text=True):
+                env['LINK'] = os.environ.get('LINK','') + ' /Brepro'
+            with patch.dict(os.environ,env):
+                old=incremental.compile_client(a,a/'cycle.rs')[1]
+                rebuilt=incremental.compile_client(b,b/'cycle.rs')[1]
+                self.assertEqual(old,rebuilt)
+
     def test_scaling(self):
         for maximum in (1, 3, 4, 8, 16, 24):
             env=dict(server=list(range(maximum)),client=list(range(maximum,maximum+24)))
@@ -145,6 +164,15 @@ class Matrix(unittest.TestCase):
         record=records[inc.key(plan,'db0',plan['cases'][1])]
         record['status']='unsupported'
         self.assertEqual(inc.select(plan,records)[1][plan['cases'][1]['name']],['db0'])
+
+    def test_quota_retry(self):
+        with patch('incremental.time.sleep'), patch('incremental.cache_domains',return_value=None), \
+             patch('incremental.timed.cpu_groups',side_effect=lambda:iter([Path('/nested')])):
+            with patch('incremental.timed.quotas',side_effect=[{}, {'cpu':'max 100000'}]):
+                self.assertEqual(incremental.resources([[0],[1]]),inc.layout([[0],[1]],['max 100000']))
+            with patch('incremental.timed.quotas',return_value={}):
+                with self.assertRaisesRegex(ValueError,'unknown CPU quota'):
+                    incremental.resources([[0],[1]])
 
     def test_dynamic_layout(self):
         for budget,target in [(16,8),(24,8),(32,12),(48,16),(64,24),(96,32),(128,48),(256,96)]:
@@ -329,7 +357,6 @@ class Matrix(unittest.TestCase):
     @unittest.skipUnless(shutil.which('rustc'),'Rust compiler unavailable')
     def test_setup_protocol(self):
         import socket
-        import subprocess
         import prepare
         from measure import START
         from correctness.wire import pack

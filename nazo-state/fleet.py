@@ -74,6 +74,8 @@ def engine_for(engine,mode):
         argv.extend(['--appendfsync',mode])
     elif project=='nazo':
         argv.extend(['state','--appendfsync',mode])
+        if mode=='everysec':
+            argv.extend(['--ack-after-write','no'])
     elif project=='kevy':
         argv.remove('--no-aof')
         argv.extend(['--config','kevy.toml'])
@@ -104,6 +106,9 @@ def rpc(port,*cmd):
 
 def confirm(port,engine):
     mode=engine['persistence']
+    if engine['project']=='nazo' and mode=='everysec':
+        require(rpc(port,'CONFIG','GET','ack-after-write')==[b'ack-after-write',b'no'],
+                'wrong WAL acknowledgement policy')
     result=rpc(port,'CONFIG','GET','appendfsync')
     if isinstance(result,list) and len(result)==2 and result[1]:
         require(result[1]==mode.encode(),'appendfsync differs from request')
@@ -358,10 +363,10 @@ def jobs(plan,mode):
     yield 'stability',c,dict(arm=name,case=c['name'],round=1,position=1,control=False)
 
 
-def additional(cfg,plan,raw,journal=None):
+def additional(cfg,plan,raw,journal=None,*,modes=MODES):
     name=next(iter(plan['engines']))
     results={}
-    for mode in MODES:
+    for mode in modes:
         engine=engine_for(cfg['engines'][name],mode)
         if engine is None:
             results[mode]=dict(status='unsupported')
@@ -398,16 +403,17 @@ def additional(cfg,plan,raw,journal=None):
 
 NATIVE_WAL = {
     '13d38aee6facddaaa887797af0b5c17b5e27214300b9426e078675c1bc35adb2': 'v0.2.2',
+    '9aa4b84998d4494c045d0b8502372754a706942e1345d73f33626f47fbaba2b7': 'v0.2.3',
     '039b44e8adfaf1c1b79825da8c20329a3b0d0b735a6d3c22c764064b26916968': 'v0.1.2',
     'f4c87cde89c6b808262859bc5aad77a0879e83c7b90dbb1aea53eeb20a9c71a8': 'v0.2.0',
 }
 
 
-def analyze(plan,data,manifest,last):
-    require(set(data)==set(MODES),'missing fleet mode')
+def analyze(plan,data,manifest,last,*,modes=MODES):
+    require(set(data)==set(modes),'missing fleet mode')
     name,engine=next(iter(plan['engines'].items()))
     summary={}
-    for mode in MODES:
+    for mode in modes:
         entry=data[mode]
         state=entry['status']
         if state!='ok':

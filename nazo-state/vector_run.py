@@ -753,7 +753,8 @@ def run(root, source, services, formal, retry=False, *, allow_capability=False):
                     continue
                 logs = [f for f in root.glob(job + "-*.log")
                         if f.read_bytes().endswith(b"TimeoutError: timed out\n")
-                        and b"while index_count(index)" in f.read_bytes()]
+                        and any(marker in f.read_bytes() for marker in (
+                            b"while index_count(index)", b"if index_count(index) == len(train):"))]
                 require(logs, "unrelated failure or still pending: " + job)
                 failures[job] = sorted(digest(f) for f in logs)
             require(failures, "no cardinality timeout")

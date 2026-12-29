@@ -25,6 +25,10 @@ def read(root, file):
     return json.loads((root/file).read_bytes())
 
 
+EXTRA_SEALS = {"vector023":"bf66e71adba9a57df78dfa604bdf27810990600dea9bb36b344a8f4a71d23f15",
+               "vector022":"abb53d9ec4c4bfe1a22137d0b3549a360c070d91f9d53e8480b20c5947355c8c"}
+
+
 def check(root, base, *, standalone=False, reduced=False):
     r=root/"extra"
     for name in ("plan.json","COMPLETE.json"):
@@ -40,7 +44,7 @@ def check(root, base, *, standalone=False, reduced=False):
     if standalone:
         require(p["servers"]==read(base,"plan.json")["servers"]
                 and seal["files"].keys()=={f"12-nazo-build-{n}" for n in range(3)}
-                and digest(r/"COMPLETE.json")=="abb53d9ec4c4bfe1a22137d0b3549a360c070d91f9d53e8480b20c5947355c8c",
+                and digest(r/"COMPLETE.json")==EXTRA_SEALS.get(base.name),
                 "unexpected standalone vector release")
     else:
         reuse=p["reuse"]
@@ -107,14 +111,15 @@ def calculate(root, inputs, p):
 
 
 def export(root,folder,base,dest):
-    p,seal=check(root,base)
+    p,seal=check(root,base,standalone=base.name in EXTRA_SEALS)
     extra.campaign(root/"extra",folder)
     data=calculate(root,extra.dataset(folder),p)
     with ZipFile(dest,"x",compression=ZIP_DEFLATED,compresslevel=3) as z:
-        for sub in ("glove","extra"):
+        for sub in (("extra",) if base.name in EXTRA_SEALS else ("glove","extra")):
             for file in PUBLIC:
                 z.write(root/sub/file,sub+"/"+file)
-        z.write(root/"glove"/report.RESULT,"glove/"+report.RESULT)
+        if base.name not in EXTRA_SEALS:
+            z.write(root/"glove"/report.RESULT,"glove/"+report.RESULT)
         for key in sorted(seal["files"]):
             for ext in (".json",".sig"):
                 z.write(root/"extra"/(key+ext),"extra/"+key+ext)
@@ -124,6 +129,10 @@ def export(root,folder,base,dest):
 
 def present(src):
     return (src/"arxiv768.zip").is_file() or (src/"arxiv768.zip.part0000").is_file()
+
+
+ARXIV_PINS = {"023":"7dff922fdcfc307c25099379de398b4d337ebab081dc7b8d18376649707d0c04",
+              "022":"fb8b95d277118e70e2a7976151365d234c11d4c17da3d22e5cfabd52077b5548"}
 
 
 def stage(src,out):
@@ -145,20 +154,22 @@ def stage(src,out):
         z.extractall(folder)
         original,_=check(Path(folder),out/"vector",reduced=reduced)
         data=json.loads(z.read("summary.json"))
-    if (out/"vector022").exists():
-        part=src/"arxiv022.zip"
-        require(not part.is_symlink() and digest(part)=="fb8b95d277118e70e2a7976151365d234c11d4c17da3d22e5cfabd52077b5548",
+    for suffix,pin in ARXIV_PINS.items():
+        if not (out/("vector"+suffix)).exists():
+            continue
+        part=src/f"arxiv{suffix}.zip"
+        require(not part.is_symlink() and digest(part)==pin,
                 "changed arXiv retest")
         shutil.copyfile(part,out/part.name)
         with TemporaryDirectory() as folder, ZipFile(out/part.name) as z:
             z.extractall(folder)
-            plan,_=check(Path(folder),out/"vector022",standalone=True)
+            plan,_=check(Path(folder),out/("vector"+suffix),standalone=True)
             report.compatible(original,plan)
             extra_data=json.loads(z.read("summary.json"))
         for key in ("rows","resources","mixed"):
             for item in extra_data[key]:
                 require(item["name"]=="nazo","unexpected arXiv service")
-                data[key].append(dict(item,name="nazo022"))
+                data[key].append(dict(item,name="nazo"+suffix))
     with (out/"arxiv768.csv").open("w",encoding="utf8",newline="") as f:
         writer=csv.writer(f)
         writer.writerow(["service","workload","cpu","clients","ef","median_recall","minimum_recall",
@@ -205,10 +216,44 @@ def export_high(root, source, out):
     return pins
 
 
+HIGH023 = {'high-recall.zip': '0d3182af755aa1bcaeb1a9b6c066eeb6d32b54aa248b933149859a7a8b210019', 'high-nazo.zip': 'a9fa18ff0be5a3098ba8b785ca8601574bc95a58be78e780af44f98bccbdcb33'}
+
+
 def stage_high(src, out):
+    base, plan = high_batch(src, out, HIGH)
+    if not (src/"high023").exists():
+        return base
+    target = out/"high023"
+    target.mkdir()
+    added, newer = high_batch(src/"high023", target, HIGH023)
+    engine = read(out/"retest023", "plan.json")["engines"]["nazo"]
+    require(newer["order"] == ["nazo"] and newer["servers"]["nazo"]["binary"] == engine["sha256"]
+            and all(newer[k] == plan[k] for k in (
+                "protocol", "dataset", "count", "dim", "clients", "targets", "epochs", "grid",
+                "rounds", "controls", "min_ns", "min_queries", "metric", "k", "partition",
+                "query_count", "ties", "calibration"))
+            and all(newer["environment"][k] == plan["environment"][k] for k in (
+                "cpu", "server", "client", "physical", "kernel", "filesystem")), "incompatible high recall release")
+    base["summary"]["nazo023"] = added["summary"]["nazo"]
+    def rows(folder):
+        with (folder/"high-recall.csv").open(newline="", encoding="utf8") as f:
+            return list(csv.reader(f))
+    header, *original = rows(out)
+    columns, *extra_rows = rows(target)
+    require(header == columns and all(r[0] == "nazo" for r in extra_rows), "high recall CSV mismatch")
+    with (out/"high-recall.csv").open("w", newline="", encoding="utf8") as f:
+        writer = csv.writer(f)
+        writer.writerow(header)
+        writer.writerows(["nazo022" if r[0] == "nazo" else r[0], *r[1:]] for r in original)
+        writer.writerows(["nazo023", *r[1:]] for r in extra_rows)
+    return base
+
+
+def high_batch(src, out, pins):
+    require(pins, "missing high recall evidence pins")
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        for archive, sha in HIGH.items():
+        for archive, sha in pins.items():
             require(digest(src/archive) == sha, "unreviewed high recall bundle")
             with ZipFile(src/archive) as z:
                 z.extractall(root)
@@ -218,7 +263,7 @@ def stage_high(src, out):
         summary = read(root, "summary.json")
         require(plan["protocol"] == "resp-vector-high-v1" and plan["formal"]
                 and plan["signer"] == digest(root/"signer.pem")
-                and set(high_files(plan)) == set(HIGH)
+                and set(high_files(plan)) == set(pins)
                 and set(summary) == set(plan["order"]), "high recall plan mismatch")
         for name in ("plan.json", "COMPLETE.json"):
             attest.verify_local(root/name)
@@ -236,4 +281,4 @@ def stage_high(src, out):
                 "high recall evidence mismatch")
         shutil.copyfile(root/"targets.csv", out/"high-recall.csv")
         return dict(summary=summary, clients=plan["clients"][0], count=plan["count"],
-                    dim=plan["dim"], targets=plan["targets"], cpu=len(plan["environment"]["server"]))
+                    dim=plan["dim"], targets=plan["targets"], cpu=len(plan["environment"]["server"])), plan

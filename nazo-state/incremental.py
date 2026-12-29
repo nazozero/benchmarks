@@ -51,9 +51,15 @@ def cache_domains(groups):
 
 
 def resources(groups):
-    limits=timed.quotas()
-    require(limits or next(timed.cpu_groups())==Path('/sys/fs/cgroup') and
-            Path('/sys/fs/cgroup/cgroup.controllers').exists(),'unknown CPU quota')
+    for delay in (0, .2, 1, 3, 5):
+        if delay:
+            time.sleep(delay)
+        limits=timed.quotas()
+        if limits or (next(timed.cpu_groups())==Path('/sys/fs/cgroup') and
+                      Path('/sys/fs/cgroup/cgroup.controllers').exists()):
+            break
+    else:
+        raise ValueError('unknown CPU quota')
     return inc.layout(groups,limits.values(),cache_domains(groups))
 
 
@@ -72,7 +78,14 @@ def make_plan(cfg,env,driver):
 
 def compile_client(folder, source=extended.RUST):
     executable=folder/(source.stem+'-client'+('.exe' if os.name=='nt' else ''))
-    subprocess.run(['rustc','--edition=2021','-O',str(source),'-o',str(executable)],check=True)
+    args=['rustc','--edition=2021','-O']
+    # Rust embeds source locations in panic messages. Reproduce an archived
+    # build without accepting any mismatch in the resulting executable.
+    root=os.environ.get('RESP_RUST_SOURCE_ROOT')
+    if root:
+        require(Path(root).is_absolute(), 'absolute Rust source root required')
+        args.extend(['--remap-path-prefix',f'{source.parent}={root}'])
+    subprocess.run([*args,str(source),'-o',str(executable)],check=True)
     return executable,dict(source=digest(source),binary=digest(executable))
 
 
@@ -160,9 +173,10 @@ def run_steps(cfg,plan,root,placement=None):
         print(ident,meta['arm'],case['name'],'control' if meta['control'] else 'ok',flush=True)
     if 'fleet' in plan:
         proofs=dict(memory=proofs,additional=(yield from fleet.additional(cfg,plan,raw,journal)))
+    if journal:
+        journal.complete_prefix()
     if 'fleet' in plan:
         if journal:
-            journal.complete_prefix()
             proofs['stages']=journal.stages
         yield (4,0,0,0)  # No hashing or signing while another service is measuring.
     ended=time.time_ns()
@@ -441,7 +455,7 @@ def execute_steps(args,cfg,missing,shared=None):
             import fcntl
             if shared is None:
                 fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            resuming=shared is not None and (root/'start.json').exists()
+            resuming=(shared is not None or scaling and (root/'INCOMPLETE').exists()) and (root/'start.json').exists()
             if shared is not None and root.exists() and not resuming:
                 require(not (root/'raw').exists() or not any((root/'raw').iterdir()),'missing checkpoint header')
                 root.rename(root.with_name(root.name+'-unstarted-'+str(time.time_ns())))
@@ -464,7 +478,16 @@ def execute_steps(args,cfg,missing,shared=None):
                 print('Host baseline',plan['fleet']['baseline'],flush=True)
             if resuming:
                 frozen=json.loads((root/'increment/plan.json').read_bytes())
-                verify_frozen(frozen,plan,preflight)
+                if shared is not None:
+                    verify_frozen(frozen,plan,preflight)
+                else:
+                    attest.verify_local(root/'increment/plan.json')
+                    require(frozen['tool']==bench.source() and all(frozen.get(k)==plan.get(k)
+                            for k in ('profile','environment','core_groups','l3_domains','cases',
+                                      'driver','preparation','client_sha256','seed','rounds','warmup','settle'))
+                            and frozen['engines'].keys()==plan['engines'].keys() and
+                            all(all(e[k]==plan['engines'][n][k] for k in ('project','sha256','launch_sha256'))
+                                for n,e in frozen['engines'].items()),'changed scaling campaign')
                 for n,e in frozen['engines'].items():
                     if 'tuning' in e:
                         cfg['engines'][n]['tuning']=e['tuning']
@@ -476,7 +499,8 @@ def execute_steps(args,cfg,missing,shared=None):
                 print(json.dumps(dict(services=summary,windows=sum(1 for _ in inc.windows(plan)))),flush=True)
                 bench.write(root/'selection.json',summary)
             if plan['pending'] or scaling:
-                proof=yield from run_steps(cfg,plan,root,shared.get('placement') if shared else None)
+                placement=shared.get('placement') if shared else ('local' if scaling else None)
+                proof=yield from run_steps(cfg,plan,root,placement)
                 inputs.append(proof)
             if shared is not None:
                 inc.verify_batch(proof)
@@ -489,6 +513,8 @@ def execute_steps(args,cfg,missing,shared=None):
             for c,saved in plan['reuse'].items():
                 require(all(displayed.get((n,c))==ref for n,ref in saved.items()),'stale result selection')
             marker.unlink()
+            if scaling:
+                (root/'resume.pem').unlink(missing_ok=True)
             if inputs and not args.fixed:
                 pointer=root/'latest.tmp'
                 pointer.write_text(str(root),encoding='utf8')

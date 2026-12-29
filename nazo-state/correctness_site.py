@@ -239,6 +239,31 @@ def render(folder, checked):
             + "</a></p>"
             + table(sub, checks)
         )
+    release = folder / "retest023"
+    if release.exists():
+        import publication
+        from suite import digest
+        checked = publication.verify(release)
+        require(digest(release / "COMPLETE.json") == "5cd100c4cae4e8c3cabb35fe911259fdeb102fb2487aab45188ef4f90775dce5",
+                "unrecognized correctness release")
+        columns, *cases = read(release / "report/cases.csv")
+        values = dict(cases)
+        require(columns == ["case", "status"] and len(values) == len(cases) == len(rows)
+                and set(values) == {r[0] for r in rows} and set(values.values()) <= set(statuses),
+                "mismatched release cases")
+        label = "nazo-state 0.2.3"
+        header.append(label)
+        names.append(label)
+        for row in rows:
+            row.append(values[row[0]])
+        totals = Counter(values.values())
+        counts.append([label, *[totals[x] for x in statuses]])
+        links = '<p>nazo-state 0.2.3 · <a href="retest023/evidence.html">' + bi("时间戳凭证", "Timestamp evidence") + '</a> · <a download href="retest023/report/cases.csv">CSV ↓</a></p>'
+        recheck = links + recheck
+        trust = folder / "trust.html"
+        trust.write_text(trust.read_text().replace("</section>", links + "</section>", 1))
+        with (folder / "combined.csv").open("w", newline="", encoding="utf8") as f:
+            csv.writer(f).writerows([header, *rows])
     (folder / "matrix.json").write_text(json.dumps([header, *rows]))
     n, m = len(names), len(rows)
     home = folder.parent / "index.html"
@@ -250,7 +275,7 @@ def render(folder, checked):
         )
         .replace(
             '<span data-en="8 services · 283 checks per service">8 个服务 · 每个服务 283 项检查</span>',
-            bi(f"{n} 个服务 · 每个服务 {m} 项", f"{n} servers · {m} cases each"),
+            bi(f"{n} 个版本 · 每个版本 {m} 项", f"{n} versions · {m} cases each"),
         )
         .replace('href="cases.csv"', 'href="correctness/public/report/cases.csv"')
     )
@@ -264,8 +289,8 @@ def render(folder, checked):
         + bi("正确性验证", "Correctness")
         + "</h1><p>"
         + bi(
-            f"{n} 个服务 · 每个服务 {m} 项 · 共 {n * m:,} 个状态记录",
-            f"{n} servers · {m} cases each · {n * m:,} status records",
+            f"{n} 个版本 · 每个版本 {m} 项 · 共 {n * m:,} 个状态记录",
+            f"{n} versions · {m} cases each · {n * m:,} status records",
         )
         + "</p>"
         + html[b:]
@@ -296,6 +321,9 @@ def render(folder, checked):
         .replace("../cases.csv", "public/report/cases.csv")
         .replace('id="matrix"', 'id="matrix" data-verified')
     )
+    if release.exists():
+        for file in (home, cases, page):
+            file.write_text(file.read_text().replace("public/report/cases.csv", "combined.csv"))
     boundaries(folder, rows)
     (folder / "results.html").write_text(
         '<section data-page="results"><h2>'

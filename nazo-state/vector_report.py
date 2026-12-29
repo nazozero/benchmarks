@@ -562,6 +562,10 @@ def compatible(original, plan):
             "incompatible vector comparison")
 
 
+VECTOR_PINS = {"023":"00b158df26d006cec60c5d1088b4627aa05752fdb3442408fdd0fc5ea15bb8a1",
+               "022":"c5f778f712c8447d2898b7808952a2501c54ee8d628d7da280a9fee753b41d3e"}
+
+
 def render(src, out):
     from html import escape
 
@@ -596,20 +600,25 @@ def render(src, out):
         rows = stage(src / "vector", dst)
         plan = json.loads((dst / "plan.json").read_bytes())
         reduced = (dst/BUILDS).exists()
-        latest = (src / "vector022").exists()
-        require(latest == (src/"arxiv022.zip").exists() == (out/"retest022").exists(),
-                "incomplete 0.2.2 evidence")
-        if latest:
-            new = out / "vector022"
-            added = stage(src / "vector022", new)
+        releases = {}
+        for suffix, pin in VECTOR_PINS.items():
+            folder = "vector"+suffix
+            present = (src/folder).exists()
+            require(present == (src/f"arxiv{suffix}.zip").exists() == (out/("retest"+suffix)).exists(),
+                    "incomplete vector release evidence")
+            if not present:
+                continue
+            new = out/folder
+            added = stage(src/folder, new)
             release = json.loads((new/"plan.json").read_bytes())
             compatible(plan, release)
-            engine = json.loads((out/"retest022/plan.json").read_bytes())["engines"]["nazo"]
-            require(digest(new/"COMPLETE.json")=="c5f778f712c8447d2898b7808952a2501c54ee8d628d7da280a9fee753b41d3e"
+            engine = json.loads((out/("retest"+suffix)/"plan.json").read_bytes())["engines"]["nazo"]
+            require(digest(new/"COMPLETE.json")==pin
                     and release["servers"]["nazo"]["binary"]==engine["sha256"]
                     and all(plan["jobs"][job]==spec for job,spec in release["jobs"].items()),
                     "unexpected GloVe retest")
-            rows.extend(dict(row,name="nazo022",cpu=release["jobs"][row["job"]][1]) for row in added)
+            releases["nazo"+suffix] = (new,release,engine["version"].lstrip("v"))
+            rows.extend(dict(row,name="nazo"+suffix,cpu=release["jobs"][row["job"]][1]) for row in added)
         if (dst / "SUBSET.json").exists():
             seal = json.loads((dst / "SUBSET.json").read_bytes())
             body += "<article class='seal'><h3>" + bi(
@@ -627,7 +636,12 @@ def render(src, out):
                 "Valkey 和 Garnet 在本轮向量建索引中表现不佳，耗时过长，已停止向量评测并移除历史向量成绩。此决定仅涉及向量性能。保留项目按原始独立签名核验，原批次时间戳对应完整批次，非筛选后的文件。",
                 "Valkey and Garnet were discontinued for poor vector index build performance and excessive build time. Their historical vector scores were removed. Other tracks are unchanged. Retained builds use their original signatures. Batch timestamps cover the original batches, not the filtered files."
             ) + "</p>"
-        if latest:
+        if "nazo023" in releases:
+            body += '<article class="seal"><h3>nazo-state 0.2.3</h3><p>' + bi(
+                "GloVe 的 1 核和 4 核在读取索引总量时超时。补测仅延长就绪等待时间，8 核和 12 核沿用已签名的结果。查询窗口和召回率门槛不变。",
+                "GloVe index counts timed out at 1 and 4 cores. Only the readiness wait was extended for those retries. Signed 8- and 12-core results, query windows and recall thresholds were retained."
+            ) + '</p></article>'
+        if "nazo022" in releases:
             body += '<article class="seal"><h3>nazo-state 0.2.2</h3><p>' + bi(
                 "与原批次使用同规格独立实例。GloVe 的 1 核和 4 核在读取索引总量时超时，补测仅延长索引就绪等待，保留 8 核和 12 核结果。",
                 "Measured on a matching independent instance. After GloVe index-count timeouts at 1 and 4 cores, only the readiness wait was extended. The 8- and 12-core results were retained."
@@ -643,9 +657,9 @@ def render(src, out):
         def series():
             for job, item in records(dst):
                 yield *plan["jobs"][job], item
-            if latest:
+            for db,(new,release,_) in releases.items():
                 for job, item in records(new):
-                    yield "nazo022", release["jobs"][job][1], item
+                    yield db, release["jobs"][job][1], item
         for name, cpu, item in series():
             if item["status"] == "unsupported":
                 unsupported.add(name)
@@ -668,7 +682,7 @@ def render(src, out):
         if unsupported and not (dst / "SUBSET.json").exists():
             body += "<p>" + bi("不支持 · ", "Unsupported · ") + escape(", ".join(sorted(unsupported))) + "</p>"
         for row in rows:
-            if row.get("name") != "nazo022":
+            if row.get("name") not in releases:
                 row["name"], row["cpu"] = plan["jobs"][row["job"]]
         with (out / "vectors.csv").open("w", newline="", encoding="utf8") as stream:
             writer = csv.writer(stream)
@@ -699,10 +713,13 @@ def render(src, out):
             + "</summary>"
             + (" ".join(f'<a download href="{file}">{file} ↓</a>' for file in vector_bundle.HIGH)
                + "<br>" if "high" in supplement else "")
+            + (" ".join(f'<a download href="high023/{file}">0.2.3 · {file} ↓</a>' for file in vector_bundle.HIGH023)
+               + "<br>" if (out/"high023").exists() else "")
             + ('<a download href="arxiv768.zip">arXiv 768 ZIP ↓</a> ' if supplement else "")
             + "".join(f'<a download href="vector/{f}">{f}</a> ' for f in files(dst))
-            + ('<h4>nazo-state 0.2.2</h4><a download href="arxiv022.zip">arXiv 768 ZIP ↓</a> '
-               + "".join(f'<a download href="vector022/{f}">{f}</a> ' for f in files(new)) if latest else "")
+            + "".join(f'<h4>nazo-state {version}</h4><a download href="arxiv{db[4:]}.zip">arXiv 768 ZIP ↓</a> '
+                      + "".join(f'<a download href="{new.name}/{f}">{f}</a> ' for f in files(new))
+                      for db,(new,_,version) in releases.items())
             + "</details>"
         )
     if supplement:

@@ -615,8 +615,8 @@ def describe(out):
         replace(result,'data-en="Databases">数据库','data-en="Versions">参测版本')
         replace(out/'index.html',f'{services} servers',f'8 databases · {services} versions')
         replace(out/'index.html',f'{services} 库实测',f'8 库 · {services} 个版本')
-        for key,version in [('nazo','0.1.2'),('nazo020','0.2.0'),('nazo022','0.2.2')]:
-            if key=='nazo022' and not (resp/'retest022').exists():
+        for key,version in [('nazo','0.1.2'),('nazo020','0.2.0'),('nazo022','0.2.2'),('nazo023','0.2.3')]:
+            if key in ('nazo022','nazo023') and not (resp/('retest'+key[-3:])).exists():
                 continue
             replace(resp/'analysis.html','<th>'+key+'</th>','<th>nazo-state '+version+'</th>')
     return evidence

@@ -27,6 +27,17 @@ def sample_plan():
 
 
 class Fixed(unittest.TestCase):
+    def test_nazo_ack_policy(self):
+        engine = dict(project='nazo', argv=['server', '127.0.0.1:{port}', '128'])
+        e = fleet.engine_for(engine, 'everysec')
+        self.assertEqual(e['argv'][-4:], ['--appendfsync', 'everysec', '--ack-after-write', 'no'])
+        self.assertNotIn('--ack-after-write', fleet.engine_for(engine, 'always')['argv'])
+        with patch.object(fleet, 'rpc', side_effect=[[b'ack-after-write', b'no'], [b'appendfsync', b'everysec']]):
+            self.assertEqual(fleet.confirm(0, e), 'config')
+        with patch.object(fleet, 'rpc', return_value=[b'ack-after-write', b'yes']):
+            with self.assertRaisesRegex(ValueError, 'acknowledgement'):
+                fleet.confirm(0, e)
+
     def test_rotation_and_assignment(self):
         from collections import Counter
         for count in range(1,9):
