@@ -257,6 +257,27 @@ def restore_tuning(plan,cfg,plans):
     return pending
 
 
+def client_differences(plan, records, previous):
+    # Report only cells that would match if just the timed client changed.
+    differences={}
+    for field in ('client_sha256','driver'):
+        seen=set()
+        for old in previous:
+            mark=inc.fingerprint(old[field])
+            if mark in seen or old[field]==plan[field]:
+                continue
+            seen.add(mark)
+            alt=dict(plan,**{field:old[field]})
+            for c in plan['cases']:
+                if (c['family']=='extended')!=(field=='driver'):
+                    continue
+                for n in plan['pending'].get(c['name'],[]):
+                    prior=records.get(inc.key(alt,n,c))
+                    if prior and prior['status']=='measured':
+                        differences.setdefault(n,{})[c['name']]='RESP' if field=='driver' else 'memtier'
+    return differences
+
+
 def select(plan,records):
     plan['reuse'],plan['pending']=inc.select(plan,records)
     for case in plan['cases']:
@@ -332,6 +353,10 @@ def execute_steps(args,cfg,missing,shared=None):
         archive=site/'resp/measurements'
         records={} if shared is not None else inc.history(archive)
         inputs=[] if args.fixed else list(sources(archive))
+        scaling=getattr(args,'scaling',False)
+        if scaling:
+            import retest
+            inputs.extend(site/'resp'/name for name in retest.RELEASES if (site/'resp'/name).is_dir())
         previous=list(args.previous)
         latest=(args.run.resolve().parent if args.run else Path.cwd())/'.resp-last-verified'
         if not args.fixed and not previous and latest.is_file():
@@ -366,13 +391,17 @@ def execute_steps(args,cfg,missing,shared=None):
         print('Server/client vCPU:',len(machine['server']),len(machine['client']),'tiers:',levels,file=sys.stderr)
         prep,plan['preparation']=client(prepare.RUST)
         cfg.update(prep_client=str(prep),prep_cache={} if shared is None else shared.setdefault('prep_cache',{}))
-        facts=datasets.capture(machine)
-        binary,identity=client(datasets.RUST)
-        cfg['dataset_client']=str(binary)
-        plan['dataset']=dict(facts=facts,sizes=datasets.sizes(machine,facts),driver=identity,
-                             bulk=datasets.bulk_settings(machine['client']))
-        plan['cases'].extend(inc.dataset_cases(plan))
-        print('Dataset sizing (bytes):', plan['dataset']['sizes'],file=sys.stderr)
+        if scaling:
+            plan['profile']=inc.SCALING
+            plan['cases']=inc.matrix(plan)
+        else:
+            facts=datasets.capture(machine)
+            binary,identity=client(datasets.RUST)
+            cfg['dataset_client']=str(binary)
+            plan['dataset']=dict(facts=facts,sizes=datasets.sizes(machine,facts),driver=identity,
+                                 bulk=datasets.bulk_settings(machine['client']))
+            plan['cases'].extend(inc.dataset_cases(plan))
+            print('Dataset sizing (bytes):', plan['dataset']['sizes'],file=sys.stderr)
         inc.check_distinct(plan['cases'])
         if args.fixed:
             records={}
@@ -399,6 +428,10 @@ def execute_steps(args,cfg,missing,shared=None):
                 summary[n]={'calibration_required':True,'candidates':{
                     k:tuning.candidates(tuning.kind(plan['engines'][n]),k)
                     for k in levels}}
+            if scaling:
+                for n,items in client_differences(plan,records,previous_plans).items():
+                    if n not in calibrate:
+                        summary[n]['client_build_mismatch']=items
             print(json.dumps(dict(services=summary,environment=plan['environment'],tiers=levels,
                                   memtier_threads=plan['cases'][0]['threads'],
                                   windows=None if calibrate else sum(1 for _ in inc.windows(plan))),indent=2))
@@ -442,7 +475,7 @@ def execute_steps(args,cfg,missing,shared=None):
                 summary=select(plan,records)
                 print(json.dumps(dict(services=summary,windows=sum(1 for _ in inc.windows(plan)))),flush=True)
                 bench.write(root/'selection.json',summary)
-            if plan['pending']:
+            if plan['pending'] or scaling:
                 proof=yield from run_steps(cfg,plan,root,shared.get('placement') if shared else None)
                 inputs.append(proof)
             if shared is not None:

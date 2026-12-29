@@ -126,6 +126,11 @@ def key(plan, name, case):
     if case['family']=='dataset':
         info=plan['dataset']
         client=[info['driver'],info['facts']['l3']]
+    if plan.get('profile')==SCALING:
+        # Only the timed driver must match byte-for-byte. The untimed setup
+        # recipe, topology and paired-control policy must match as well.
+        client=[SCALING,client,plan['controls'],plan['preparation']['source'],
+                plan['core_groups'],plan.get('l3_domains')]
     # Legacy runs could only allocate 16+32. Preserve their exact fingerprints.
     env=plan['environment']
     if 'core_groups' in plan and (len(env['server'])>16 or len(env['client'])>32):
@@ -208,9 +213,46 @@ def windows(plan):
                 yield f'{r+1:03}-{j:03}-{k:02}',case,dict(arm=name,case=c,round=r+1,position=k+1,control=control)
 
 
+SCALING = 'scaling-128-v1'
+
+
+def scaling_cases(env):
+    import fleet
+    from copy import deepcopy
+    maximum = len(env['server'])
+    templates = []
+    for case in cases(env['server'], env['client']):
+        if case['cores'] != maximum:
+            continue
+        op = case['name'].split('-')[2].upper()
+        if case['family'] == 'extended':
+            if case['op'] not in ('HSET', 'ZADD'):
+                continue
+        elif op in ('GET', 'SET'):
+            if case['pipeline'] != 16:
+                continue
+            single = deepcopy(case)
+            single['pipeline'] = 1
+            single['args'][single['args'].index('--pipeline') + 1] = '1'
+            single['name'] = case['name'].removesuffix('-p16') + '-p1'
+            templates.append(single)
+        elif op not in ('MIX', 'INCR', 'MGET', 'READ95'):
+            continue
+        templates.append(case)
+    return [dict(fleet.duration(c, 3), cores=n, name=f"cpu{n}-"+c['name'].split('-', 1)[1])
+            for n in tiers(maximum) for c in templates]
+
+
 def matrix(plan):
     env=plan['environment']
-    result=cases(env['server'],env['client'])+dataset_cases(plan)
+    if 'profile' in plan:
+        require(plan['profile']==SCALING and plan.get('controls')==SAMPLED
+                and 'dataset' not in plan and 'fleet' not in plan, 'invalid scaling profile')
+        require('core_groups' in plan and re.fullmatch('[a-f0-9]{64}',plan.get('preparation',{}).get('source','')),
+                'missing scaling topology or setup source')
+        result=scaling_cases(env)
+    else:
+        result=cases(env['server'],env['client'])+dataset_cases(plan)
     check_distinct(result)
     if 'fleet' in plan:
         import fleet
@@ -389,6 +431,17 @@ def ingest(folder, records, by_source):
             require(row is not None,'missing reuse evidence')
             selected[identity]=row
     cells=merge(plan,selected)
+    # Index eligible signed fleet cells under the stricter scaling identity
+    # without changing the original cohort or its signed case definitions.
+    if 'fleet' in plan and 'preparation' in plan and plan.get('controls')==SAMPLED:
+        scaling=dict(plan,profile=SCALING)
+        for case in plan['cases']:
+            if case['family']=='dataset':
+                continue
+            for name in plan['engines']:
+                row=added.get(key(plan,name,case))
+                if row and row['status']=='measured':
+                    added[key(scaling,name,case)]=row
     by_source[source]=added
     records.update(added)
     return plan,cells
@@ -524,7 +577,7 @@ def describe(out):
         replace(out/'index.html',old,new)
     replace(resp/'analysis.html','19 workload and vCPU combinations','shared workload and vCPU combinations')
     replace(resp/'analysis.html','19 个负载与核数组合','所有共同支持的负载与核数组合')
-    seconds=3 if (folder/'fleet.json').exists() else 2
+    seconds=next(json.loads((b/'plan.json').read_bytes())['cases'][0]['seconds'] for b in batches if b.name in selected)
     levels=' / '.join(map(str,tiers(len(env['server']))))
     threads=cases(env['server'],env['client'])[0]['threads']
     methods=resp/'methods.html'

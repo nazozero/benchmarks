@@ -53,7 +53,99 @@ def fake_proof(case,meta,i):
     return proof
 
 
+@unittest.skipUnless(os.environ.get('RESP_SCALING_ARCHIVE'), 'published RESP evidence not supplied')
+class ScalingArchive(unittest.TestCase):
+    def test_signed_reuse(self):
+        root=Path(os.environ['RESP_SCALING_ARCHIVE'])
+        batches=[*incremental.sources(root/'measurements'),root/'retest022']
+        counts={}
+        records,by_source,plans,engines={},{},[],{}
+        for batch in batches:
+            prior,_=inc.ingest(batch,records,by_source)
+            plans.append(prior)
+            engines.update(prior['engines'])
+            name,=prior['engines']
+            plan={k:v for k,v in prior.items() if k not in ('fleet','dataset')}
+            plan['profile']=inc.SCALING
+            plan['cases']=inc.matrix(plan)
+            plan['reuse'],plan['pending']=inc.select(plan,records)
+            plan['unsupported']={}
+            inc.validate(plan)
+            self.assertEqual((len(plan['reuse']),len(plan['pending'])),(14,26),name)
+            counts[name]=len(list(inc.windows(plan)))
+            changed=dict(plan,client_sha256='0'*64)
+            self.assertFalse(any('-kv-' in c for c in inc.select(changed,records)[0]))
+        self.assertEqual((len(counts),sum(counts.values())),(8,2912))
+        for base,expected in [(plans[0],98),(plans[-1],14)]:
+            p=dict(plan,engines=engines,client_sha256=base['client_sha256'],driver=base['driver'])
+            summary=incremental.select(p,records)
+            self.assertEqual(sum(x['reused'] for x in summary.values()),expected)
+            diff=incremental.client_differences(p,records,plans)
+            self.assertEqual(sum(map(len,diff.values())),112-expected)
+            self.assertEqual(len(list(inc.windows(p))),(320-expected)*14)
+            for field,count in [('client_sha256',2),('driver',12)]:
+                changed=dict(p,**{field:'0'*64})
+                self.assertEqual(sum(map(len,inc.select(changed,records)[0].values())),expected//14*count)
+            self.assertFalse(inc.select(dict(p,preparation=dict(source='0'*64)),records)[0])
+            self.assertFalse(inc.select(dict(p,l3_domains=[]),records)[0])
+            rebuilt=dict(p,client_sha256='0'*64,driver=dict(p['driver'],binary='0'*64))
+            self.assertFalse(inc.select(rebuilt,records)[0])
+            # Replay must resolve each borrowed row from the signed source.
+            for case in p['cases']:
+                for n,ref in p['reuse'].get(case['name'],{}).items():
+                    self.assertEqual(by_source[ref][inc.key(p,n,case)]['source'],ref)
+
+
 class Matrix(unittest.TestCase):
+    def test_scaling(self):
+        for maximum in (1, 3, 4, 8, 16, 24):
+            env=dict(server=list(range(maximum)),client=list(range(maximum,maximum+24)))
+            plan=dict(environment=env,controls=inc.SAMPLED,profile=inc.SCALING,
+                      core_groups=[],preparation=dict(source='a'*64))
+            matrix=inc.matrix(plan)
+            self.assertEqual(len(matrix),10*len(inc.tiers(maximum)))
+            for n in inc.tiers(maximum):
+                group=[c for c in matrix if c['cores']==n]
+                self.assertEqual({c['name'].split('-')[2].upper() for c in group},
+                                 {'GET','SET','MIX','READ95','MGET','INCR','HSET','ZADD'})
+                for op in ('get','set'):
+                    pair=[c for c in group if '-kv-'+op+'-' in c['name']]
+                    self.assertEqual([c['pipeline'] for c in pair],[1,16])
+                    for c in pair:
+                        args=c['args']
+                        self.assertEqual(int(args[1])*int(args[3]),128)
+                        self.assertEqual(args[args.index('--pipeline')+1],str(c['pipeline']))
+                        self.assertEqual((c['size'],c['keys'],c['seconds']),(64,8192,3))
+                    self.assertEqual(pair[0]['args'][:5]+pair[0]['args'][6:],
+                                     pair[1]['args'][:5]+pair[1]['args'][6:])
+            with self.assertRaises(ValueError):
+                inc.matrix(dict(plan,controls=None))
+
+    def test_scaling_reuse(self):
+        import fleet
+        env=dict(server=list(range(16)),client=list(range(16,40)))
+        plan=dict(environment=env,controls=inc.SAMPLED,profile=inc.SCALING,
+                  core_groups=[],preparation=dict(source='a'*64),
+                  engines={f'db{i}':dict(sha256=str(i)*64,launch_sha256='f'*64) for i in range(8)},
+                  client_sha256='c'*64,driver={},contract='memory',seed=2026,rounds=12,
+                  warmup=1,settle=.1,unsupported={})
+        plan['cases']=inc.matrix(plan)
+        records={inc.key(plan,n,fleet.duration(c,3)):dict(source='old',status='measured')
+                 for c in inc.cases(env['server'],env['client']) for n in plan['engines']}
+        reuse,plan['pending']=inc.select(plan,records)
+        self.assertEqual((len(reuse),len(plan['pending'])),(14,26))
+        windows={}
+        for _,c,row in inc.windows(plan):
+            self.assertNotIn(c['name'],reuse)
+            windows.setdefault((c['name'],row['arm']),[[],[]])[int(row['control'])].append(row['round'])
+        self.assertEqual(len(windows),208)
+        for rounds,controls in windows.values():
+            self.assertEqual(rounds,list(range(1,13)))
+            self.assertEqual([int(r>6) for r in controls],[0,1])
+        record=records[inc.key(plan,'db0',plan['cases'][1])]
+        record['status']='unsupported'
+        self.assertEqual(inc.select(plan,records)[1][plan['cases'][1]['name']],['db0'])
+
     def test_dynamic_layout(self):
         for budget,target in [(16,8),(24,8),(32,12),(48,16),(64,24),(96,32),(128,48),(256,96)]:
             for width in (1,2):

@@ -14,6 +14,12 @@ Compare throughput, P50, P99 and resource use across standalone RESP2 servers. T
 | Measure pending scenarios | `bash run-eight.sh --incremental --run ./runs/batch-01` | Uses a new output directory. No two-hour cap. |
 | Run the time-budgeted base matrix | `bash run-eight.sh ./runs/base-01` | Starts a fresh campaign. Stops if the full preset cannot fit the two-hour budget. |
 
+### CPU scaling
+
+Preview with `bash run-eight.sh --incremental --scaling`. Add `--run ./runs/scaling-01` only to start a new campaign. Use `RESP_ISOLATE_L3=1` when reproducing the L3-isolated fleet layout. Pass `--scaling` on each worker when using split assignments.
+
+Each available tier (1, 4, 8, 16 and the machine limit, deduplicated) runs GET and SET at P1 and P16 with 128 connections, 64-byte values and 8,192 keys, plus MIX, READ95, INCR, HSET, ZADD and four-key MGET. Each supported case uses 12 three-second measurements and two separate A/A repeats. Only matching signed measurements are reused. With the original 16-vCPU layout, 14 of 40 cells per service can match, leaving 26 new cells. The preview lists otherwise compatible cells under `client_build_mismatch` after thread settings are known. Each cell checks its own timed client. Rebuilding memtier does not invalidate HSET or ZADD when their RESP driver and all other conditions match. The untimed setup helper must match by source. The seven original servers and nazo-state 0.2.2 used different client builds, so a shared build cannot reuse all 112 historical cells. A changed server, configuration or machine can also increase the pending count. This profile excludes persistence, large datasets, stability and vectors.
+
 ## Prepare a Linux host
 
 Prefer an idle Linux host to reduce interference. Install Python 3.11+, OpenSSL 3, Git, readable procfs and sysfs, and cgroup CPU accounting. Incremental runs also need Rust 1.70+ and an executable temporary directory. Install [memtier_benchmark](https://github.com/redis/memtier_benchmark/tree/609d7a188b806ff00ac3472c7f8f486e74c72d00) and the selected servers from official releases or recommended builds.

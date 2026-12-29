@@ -80,7 +80,10 @@ def main():
     parser.add_argument('--previous', type=Path, action='append', default=[], help='completed incremental run')
     parser.add_argument('--split',type=Path,help='preview and write two balanced --services files')
     parser.add_argument('--fixed',action='store_true',help='full single-service fleet member')
+    parser.add_argument('--scaling', action='store_true', help='incremental 128-client CPU scaling and pipeline comparisons')
     args = parser.parse_args()
+    if args.scaling and (not args.incremental or args.fixed):
+        parser.error('--scaling requires --incremental without --fixed')
     if args.fixed and (not args.incremental or args.split or args.previous or args.services or len(args.preset or [])!=1):
         parser.error('--fixed requires --incremental and one --preset service')
     if args.split and (not args.incremental or args.run):

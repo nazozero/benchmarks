@@ -14,6 +14,12 @@
 | 增量补测 | `bash run-eight.sh --incremental --run ./runs/batch-01` | 使用新目录，只测待测项，不设两小时上限 |
 | 限时运行基础矩阵 | `bash run-eight.sh ./runs/base-01` | 全新测量，预计完整预设超出两小时预算时停止 |
 
+### 多核扩展性
+
+使用 `bash run-eight.sh --incremental --scaling` 预览。正式执行时追加 `--run ./runs/scaling-01`。复现原有 L3 隔离布局时设置 `RESP_ISOLATE_L3=1`。拆分任务时每台机器都要传入 `--scaling`。
+
+按可用配额选择 1、4、8、16 和机器上限，去重后每档测 10 项。GET 和 SET 固定 128 连接、64 B 值、8,192 个键，分别测 P1 和 P16。其余为 MIX、READ95、INCR、HSET、ZADD 和四键 MGET。每项正式测量 12 轮，每轮 3 秒，另加两次 A/A 对照。仅复用签名核验通过且条件匹配的结果。沿用原有 16 vCPU 布局时，每库 40 项中可匹配 14 项，新增 26 项。线程配置确定后，预览中的 `client_build_mismatch` 会列出仅因计时客户端构建不同而未复用的项目。每项只检查实际计时客户端，单独重建 memtier 不会使其他条件一致的 HSET、ZADD 失效。计时外的准备工具按源码摘要核对。原七库与 nazo-state 0.2.2 的客户端构建不同，统一构建时无法同时复用全部 112 项。服务端构建、配置或环境改变也可能增加待测项。本方案不测持久化、大数据集、稳定性或向量。
+
 ## 准备 Linux 环境
 
 建议选用空闲的 Linux 服务器，减少其他任务对测量的影响。准备 Python 3.11+、OpenSSL 3、Git、可读的 procfs 和 sysfs，以及 cgroup CPU 统计。增量模式还需要 Rust 1.70+ 和允许执行程序的临时目录。使用官方发布包或项目推荐方式安装 [memtier_benchmark](https://github.com/redis/memtier_benchmark/tree/609d7a188b806ff00ac3472c7f8f486e74c72d00) 和参测服务。
