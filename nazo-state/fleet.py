@@ -479,7 +479,7 @@ def analyze(plan,data,manifest,last,*,modes=MODES):
     return summary
 
 
-def report(dst,plans,extra=None):
+def report(dst,plans,extra=None,kivi_ack=None):
     check_rotation(plans)
     compare_baselines({n:p['fleet'] for n,p in plans.items()})
     first=next(iter(plans.values()))
@@ -501,6 +501,10 @@ def report(dst,plans,extra=None):
         output.update(extra)
         for n,p in plans.items():
             output[n]['version']=p['engines'][n]['version']
+    if kivi_ack is not None:
+        host=output['kividb']
+        host['original_everysec']=host['modes']['everysec']
+        host['modes']=dict(host['modes'],everysec=kivi_ack)
     bench.write(dst/'fleet.json',output)
     with (dst/'persistence.csv').open('w',encoding='utf8',newline='') as stream:
         writer=csv.writer(stream)

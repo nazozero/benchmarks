@@ -507,7 +507,12 @@ def replay(src,dst):
             import retest
             extra={info[0]:retest.include(src.parent/folder,dst.parent,latest['nazo'][0],rows)
                    for folder,info in retest.RELEASES.items() if (src.parent/folder).exists()}
-        fleet.report(dst,{name:p for name,(p,_) in latest.items()},extra)
+        kivi_ack=None
+        if (src/'kivi-ack').exists():
+            import followup
+            parent=next(r['source'] for r in rows if r['db']=='kividb')
+            kivi_ack=followup.release(src/'kivi-ack',dst/'kivi-ack',dst/'increments'/parent,'kividb')
+        fleet.report(dst,{name:p for name,(p,_) in latest.items()},extra,kivi_ack)
     return rows
 
 

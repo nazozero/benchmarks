@@ -447,6 +447,10 @@ class Replay(unittest.TestCase):
                 corrected=json.loads((folder.parent/'ack023/result.json').read_bytes())['everysec']
                 self.assertEqual(hosts['nazo023']['modes']['everysec'],corrected)
                 self.assertNotEqual(hosts['nazo023']['original_everysec'],corrected)
+            if (self.folder/'kivi-ack').exists():
+                corrected=json.loads((folder/'kivi-ack/result.json').read_bytes())['everysec']
+                self.assertEqual(hosts['kividb']['modes']['everysec'],corrected)
+                self.assertNotEqual(hosts['kividb']['original_everysec'],corrected)
             self.assertEqual(set(hosts),set(versions))
 
     def test_original(self):
