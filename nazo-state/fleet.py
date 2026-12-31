@@ -402,6 +402,7 @@ def additional(cfg,plan,raw,journal=None,*,modes=MODES):
 
 
 NATIVE_WAL = {
+    '9e7e7def40d6d74001e1d0f22ec6cf0f7fd49996791fef898871f073c586b768': 'v0.2.4',
     '13d38aee6facddaaa887797af0b5c17b5e27214300b9426e078675c1bc35adb2': 'v0.2.2',
     '9aa4b84998d4494c045d0b8502372754a706942e1345d73f33626f47fbaba2b7': 'v0.2.3',
     '039b44e8adfaf1c1b79825da8c20329a3b0d0b735a6d3c22c764064b26916968': 'v0.1.2',

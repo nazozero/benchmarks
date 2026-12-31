@@ -12,6 +12,8 @@ def bi(zh, en):
 
 
 RELEASES = {
+    "retest024": ("nazo024", "v0.2.4", "0751c91b4a5e3ce544a83d7c2b403376ea904aba0008aa13d974c282d9df0439",
+                  "0f7cf33fd554d0c386c3a9326b2c66df1385f84defd82eccf2c85157f9a80dd1"),
     "retest023": ("nazo023", "v0.2.3", "fd85865405655e3bf3b09933ca396e6f8456309fd12794d7b991ff1d4de90576",
                   "9a71aaf5827a321b238919385975ff3ea356190306a7fa84f039794ab5085412"),
     "retest": ("nazo020", "v0.2.0", "fc2a80645aae41fddb286502c97f6bc910abf40ea62ca1ae65cfde00eb8e3f80",
@@ -72,14 +74,15 @@ def comparison(rows, folder):
     import json
     from statistics import geometric_mean
     modes = json.loads((folder/'fleet.json').read_bytes())
-    parts = ['<h3>nazo-state · 0.2.2 → 0.2.3</h3>',
+    previous,current = ('nazo023','nazo024') if 'nazo024' in modes else ('nazo022','nazo023')
+    parts = [f"<h3>nazo-state · {modes[previous]['version'][1:]} → {modes[current]['version'][1:]}</h3>",
              '<div class="wrap"><table><thead><tr><th>', bi("模式","Mode"), '</th><th>',
              bi("场景","Cases"), '</th><th>', bi("吞吐量","Throughput"),
              '</th><th>P50</th><th>P99</th></tr></thead><tbody>']
     for mode in ('memory','everysec','always'):
         old,new = [({r['case']:r for r in rows if r['db']==db and r['status']=='measured'}
                     if mode=='memory' else modes[db]['modes'][mode]['cases'])
-                   for db in ('nazo022','nazo023')]
+                   for db in (previous,current)]
         require(old.keys()==new.keys() and old,'mismatched release cases')
         label=bi("内存","Memory") if mode=='memory' else mode
         parts.append(f'<tr><th>{label}</th><td>{len(old)}</td>')

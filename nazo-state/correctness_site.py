@@ -239,26 +239,29 @@ def render(folder, checked):
             + "</a></p>"
             + table(sub, checks)
         )
-    release = folder / "retest023"
-    if release.exists():
+    for suffix, pin in (("023","5cd100c4cae4e8c3cabb35fe911259fdeb102fb2487aab45188ef4f90775dce5"),
+                        ("024","10fdeede7db86ea214b0f66f737cd1ca0a21c52578d4e849f7de655691bfff19")):
+        release = folder / ("retest"+suffix)
+        if not release.exists():
+            continue
         import publication
         from suite import digest
         checked = publication.verify(release)
-        require(digest(release / "COMPLETE.json") == "5cd100c4cae4e8c3cabb35fe911259fdeb102fb2487aab45188ef4f90775dce5",
+        require(digest(release / "COMPLETE.json") == pin,
                 "unrecognized correctness release")
         columns, *cases = read(release / "report/cases.csv")
         values = dict(cases)
         require(columns == ["case", "status"] and len(values) == len(cases) == len(rows)
                 and set(values) == {r[0] for r in rows} and set(values.values()) <= set(statuses),
                 "mismatched release cases")
-        label = "nazo-state 0.2.3"
+        label = "nazo-state " + ".".join(suffix)
         header.append(label)
         names.append(label)
         for row in rows:
             row.append(values[row[0]])
         totals = Counter(values.values())
         counts.append([label, *[totals[x] for x in statuses]])
-        links = '<p>nazo-state 0.2.3 · <a href="retest023/evidence.html">' + bi("时间戳凭证", "Timestamp evidence") + '</a> · <a download href="retest023/report/cases.csv">CSV ↓</a></p>'
+        links = f'<p>{label} · <a href="{release.name}/evidence.html">' + bi("时间戳凭证", "Timestamp evidence") + f'</a> · <a download href="{release.name}/report/cases.csv">CSV ↓</a></p>'
         recheck = links + recheck
         trust = folder / "trust.html"
         trust.write_text(trust.read_text().replace("</section>", links + "</section>", 1))

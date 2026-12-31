@@ -107,8 +107,9 @@ def build(src, out):
                 publication.verify(extra)
                 require(publication.read(extra/"COMPLETE.json")["kind"]=="comparison","wrong supplement")
                 shutil.copytree(extra,out/name/"supplement",symlinks=True)
-            if name=="correctness" and (src/name/"retest023").exists():
-                shutil.copytree(src/name/"retest023",out/name/"retest023",symlinks=True)
+            for release in ("retest023","retest024"):
+                if name=="correctness" and (src/name/release).exists():
+                    shutil.copytree(src/name/release,out/name/release,symlinks=True)
             attach(out/name)
 
 

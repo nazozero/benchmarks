@@ -71,21 +71,22 @@ def stage(src, out):
     rows=replay(archive, src/'resp/measurements')
     resp=out/'resp'
     shutil.copyfile(archive,resp/'scaling.zip')
-    release = src/'resp/scaling023'
-    if release.exists():
-        folder=resp/'scaling023'
+    releases=[s for s in ('023','024') if (src/'resp'/('scaling'+s)).exists()]
+    for suffix in releases:
+        release=src/'resp'/('scaling'+suffix)
+        folder=resp/release.name
         folder.mkdir()
         for name in inc.PROOFS:
             require(not (release/name).is_symlink(), 'unexpected scaling evidence link')
             shutil.copyfile(release/name,folder/name)
         sources={}
-        base,_=inc.ingest(resp/'retest023',{},sources)
+        base,_=inc.ingest(resp/('retest'+suffix),{},sources)
         plan,cells=inc.ingest(folder,{},sources)
         require(plan.get('profile')==inc.SCALING and list(plan['engines'])==['nazo']
                 and plan['engines']['nazo']['sha256']==base['engines']['nazo']['sha256']
                 and {r['case'] for r in cells}=={r['case'] for r in rows}
                 and len(cells)==40, 'wrong scaling release')
-        rows.extend(dict(row,db='nazo023') for row in cells)
+        rows.extend(dict(row,db='nazo'+suffix) for row in cells)
     with (resp/'measurements/scaling.csv').open('w',newline='',encoding='utf8') as f:
         writer=csv.DictWriter(f,sorted(set().union(*(r.keys() for r in rows))))
         writer.writeheader()
@@ -102,7 +103,7 @@ def stage(src, out):
     block="""<article class="seal"><h3 data-en="CPU scaling · Seven recovered servers">多核扩展性 · 七库恢复结果</h3>
 <p data-en="All 3,808 windows were replayed, including 544 A/A controls. The original signed plan and its timestamp were verified. The final CPU quota check failed before the original completion signature was created. A separate signer timestamped the raw archive digest after the run. This receipt does not attest to the interval before recovery.">已回放 3,808 个窗口，含 544 个 A/A 对照。原始计划签名及时间戳核验通过。最终 CPU 配额检查失败，原任务未生成完成签名。恢复时使用独立密钥签名，并为包含原始归档摘要的声明取得时间戳。该凭据不覆盖测量结束到恢复之间的时间。</p>
 <a href="scaling.zip" download data-en="Plan, sanitized windows and recovery receipt ↓">计划、脱敏窗口及恢复凭据 ↓</a> · <a href="measurements/scaling.csv" download data-en="All scaling observations · CSV ↓">多核全量记录 · CSV ↓</a></article>"""
-    if release.exists():
-        links=' · '.join(f'<a download href="scaling023/{name}">{name}</a>' for name in inc.PROOFS)
-        block+='<article class="seal"><h3>nazo-state 0.2.3 · CPU scaling · RFC 3161</h3><p>'+links+'</p></article>'
+    for suffix in releases:
+        links=' · '.join(f'<a download href="scaling{suffix}/{name}">{name}</a>' for name in inc.PROOFS)
+        block+=f'<article class="seal"><h3>nazo-state {".".join(suffix)} · CPU scaling · RFC 3161</h3><p>'+links+'</p></article>'
     replace(resp/'trust.html','<!-- verified -->',block+'<!-- verified -->')

@@ -1,4 +1,4 @@
-export const names = {__proto__:null,nazo:'NazoState', nazo020:'nazo-state 0.2.0', nazo022:'nazo-state 0.2.2', nazo023:'nazo-state 0.2.3', redis:'Redis', valkey:'Valkey', keydb:'KeyDB',
+export const names = {__proto__:null,nazo:'NazoState', nazo020:'nazo-state 0.2.0', nazo022:'nazo-state 0.2.2', nazo023:'nazo-state 0.2.3', nazo024:'nazo-state 0.2.4', redis:'Redis', valkey:'Valkey', keydb:'KeyDB',
   kividb:'KiviDB', kevy:'Kevy', dragonfly:'Dragonfly', garnet:'Garnet'};
 const format = n => n.toLocaleString('en-US',{maximumFractionDigits:2});
 const mean = values => values.length === 1 ? values[0] :
@@ -399,7 +399,7 @@ export function mount(section,memory){
     const peak=Math.max(...points.map(p=>p.x));
     for(const p of sorted){
       const tr=body.insertRow(),th=document.createElement('th');th.scope='row';th.textContent=names[p.db];
-      const version=document.createElement('small');version.textContent=(versions.has('nazo020')&&['nazo','nazo020','nazo022','nazo023'].includes(p.db)?'':p.version)+(p.threads?' · '+p.threads+say(' 线程',' threads'):'');
+      const version=document.createElement('small');version.textContent=(versions.has('nazo020')&&['nazo','nazo020','nazo022','nazo023','nazo024'].includes(p.db)?'':p.version)+(p.threads?' · '+p.threads+say(' 线程',' threads'):'');
       th.append(version);tr.append(th);tr.classList.toggle('front',p.front);
       columns.slice(1).forEach(([,get],i)=>{
         const td=tr.insertCell(),v=get(p);
@@ -426,16 +426,16 @@ export function mount(section,memory){
     }
     const change=find('[data-release-change]');
     if(change){
-      const latest=versions.has('nazo022'), next=versions.has('nazo023');
-      const previous=points.find(p=>p.db===(next?'nazo022':latest?'nazo020':'nazo'));
-      const current=points.find(p=>p.db===(next?'nazo023':latest?'nazo022':'nazo020'));
+      const [a,b]=['nazo','nazo020','nazo022','nazo023','nazo024'].filter(id=>versions.has(id)).slice(-2);
+      const previous=points.find(p=>p.db===a);
+      const current=points.find(p=>p.db===b);
       change.hidden=!(previous&&current);
       if(!change.hidden){
         const delta=(value,base)=>{
           const pct=(value/base-1)*100;
           return (pct>0?'+':'')+format(pct)+'%';
         };
-        change.textContent=(next?'nazo-state 0.2.2 → 0.2.3 · ':latest?'nazo-state 0.2.0 → 0.2.2 · ':'nazo-state 0.1.2 → 0.2.0 · ')+say('吞吐量 ','Throughput ')+delta(current.x,previous.x)+
+        change.textContent=(names[a]+' → '+names[b].split(' ').pop()+' · ')+say('吞吐量 ','Throughput ')+delta(current.x,previous.x)+
           ' · P50 '+delta(current.p50,previous.p50)+' · P99 '+delta(current.y,previous.y)+
           (mode==='everysec'?' · ack-after-write no':'');
       }

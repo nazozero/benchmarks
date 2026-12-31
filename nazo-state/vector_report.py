@@ -562,7 +562,8 @@ def compatible(original, plan):
             "incompatible vector comparison")
 
 
-VECTOR_PINS = {"023":"00b158df26d006cec60c5d1088b4627aa05752fdb3442408fdd0fc5ea15bb8a1",
+VECTOR_PINS = {"024":"56316f314313ccc4e00d8d55be52b21b1abea6942ca48788872c9f7374971cac",
+               "023":"00b158df26d006cec60c5d1088b4627aa05752fdb3442408fdd0fc5ea15bb8a1",
                "022":"c5f778f712c8447d2898b7808952a2501c54ee8d628d7da280a9fee753b41d3e"}
 
 
@@ -636,8 +637,9 @@ def render(src, out):
                 "Valkey 和 Garnet 在本轮向量建索引中表现不佳，耗时过长，已停止向量评测并移除历史向量成绩。此决定仅涉及向量性能。保留项目按原始独立签名核验，原批次时间戳对应完整批次，非筛选后的文件。",
                 "Valkey and Garnet were discontinued for poor vector index build performance and excessive build time. Their historical vector scores were removed. Other tracks are unchanged. Retained builds use their original signatures. Batch timestamps cover the original batches, not the filtered files."
             ) + "</p>"
-        if "nazo023" in releases:
-            body += '<article class="seal"><h3>nazo-state 0.2.3</h3><p>' + bi(
+        if {"nazo023","nazo024"}.intersection(releases):
+            versions = " / ".join("0.2."+v[-1] for v in ("nazo023","nazo024") if v in releases)
+            body += '<article class="seal"><h3>nazo-state ' + versions + '</h3><p>' + bi(
                 "GloVe 的 1 核和 4 核在读取索引总量时超时。补测仅延长就绪等待时间，8 核和 12 核沿用已签名的结果。查询窗口和召回率门槛不变。",
                 "GloVe index counts timed out at 1 and 4 cores. Only the readiness wait was extended for those retries. Signed 8- and 12-core results, query windows and recall thresholds were retained."
             ) + '</p></article>'
@@ -713,8 +715,8 @@ def render(src, out):
             + "</summary>"
             + (" ".join(f'<a download href="{file}">{file} ↓</a>' for file in vector_bundle.HIGH)
                + "<br>" if "high" in supplement else "")
-            + (" ".join(f'<a download href="high023/{file}">0.2.3 · {file} ↓</a>' for file in vector_bundle.HIGH023)
-               + "<br>" if (out/"high023").exists() else "")
+            + "".join(" ".join(f'<a download href="high{k}/{file}">0.2.{k[-1]} · {file} ↓</a>' for file in pins)
+                      + "<br>" for k,pins in vector_bundle.HIGH_RELEASES.items() if (out/("high"+k)).exists())
             + ('<a download href="arxiv768.zip">arXiv 768 ZIP ↓</a> ' if supplement else "")
             + "".join(f'<a download href="vector/{f}">{f}</a> ' for f in files(dst))
             + "".join(f'<h4>nazo-state {version}</h4><a download href="arxiv{db[4:]}.zip">arXiv 768 ZIP ↓</a> '

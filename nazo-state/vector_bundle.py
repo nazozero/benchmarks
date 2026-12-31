@@ -25,7 +25,8 @@ def read(root, file):
     return json.loads((root/file).read_bytes())
 
 
-EXTRA_SEALS = {"vector023":"bf66e71adba9a57df78dfa604bdf27810990600dea9bb36b344a8f4a71d23f15",
+EXTRA_SEALS = {"vector024":"aa69b24f267a832e3f7702cfca27d6bb399e38c24ff340e242980f4c8501c0ca",
+               "vector023":"bf66e71adba9a57df78dfa604bdf27810990600dea9bb36b344a8f4a71d23f15",
                "vector022":"abb53d9ec4c4bfe1a22137d0b3549a360c070d91f9d53e8480b20c5947355c8c"}
 
 
@@ -131,7 +132,8 @@ def present(src):
     return (src/"arxiv768.zip").is_file() or (src/"arxiv768.zip.part0000").is_file()
 
 
-ARXIV_PINS = {"023":"7dff922fdcfc307c25099379de398b4d337ebab081dc7b8d18376649707d0c04",
+ARXIV_PINS = {"024":"93766a6ba3b6031a5c809fd9febd843156bf8f2c7a172b666c22d8e8e5fbfd46",
+              "023":"7dff922fdcfc307c25099379de398b4d337ebab081dc7b8d18376649707d0c04",
               "022":"fb8b95d277118e70e2a7976151365d234c11d4c17da3d22e5cfabd52077b5548"}
 
 
@@ -219,33 +221,39 @@ def export_high(root, source, out):
 HIGH023 = {'high-recall.zip': '0d3182af755aa1bcaeb1a9b6c066eeb6d32b54aa248b933149859a7a8b210019', 'high-nazo.zip': 'a9fa18ff0be5a3098ba8b785ca8601574bc95a58be78e780af44f98bccbdcb33'}
 
 
+HIGH_RELEASES = {"023": HIGH023, "024": {'high-nazo.zip': '1f1d4f14093ad898c28904ee80a6e30add31e6fcf37ecdca927dea29644af9d1', 'high-recall.zip': '8ff5feebb4dc7dafbc0e9450db631977fbaa74546755379873f7463a89644c43'}}
+
+
 def stage_high(src, out):
     base, plan = high_batch(src, out, HIGH)
-    if not (src/"high023").exists():
+    if not any((src/("high"+k)).exists() for k in HIGH_RELEASES):
         return base
-    target = out/"high023"
-    target.mkdir()
-    added, newer = high_batch(src/"high023", target, HIGH023)
-    engine = read(out/"retest023", "plan.json")["engines"]["nazo"]
-    require(newer["order"] == ["nazo"] and newer["servers"]["nazo"]["binary"] == engine["sha256"]
-            and all(newer[k] == plan[k] for k in (
-                "protocol", "dataset", "count", "dim", "clients", "targets", "epochs", "grid",
-                "rounds", "controls", "min_ns", "min_queries", "metric", "k", "partition",
-                "query_count", "ties", "calibration"))
-            and all(newer["environment"][k] == plan["environment"][k] for k in (
-                "cpu", "server", "client", "physical", "kernel", "filesystem")), "incompatible high recall release")
-    base["summary"]["nazo023"] = added["summary"]["nazo"]
     def rows(folder):
         with (folder/"high-recall.csv").open(newline="", encoding="utf8") as f:
             return list(csv.reader(f))
     header, *original = rows(out)
-    columns, *extra_rows = rows(target)
-    require(header == columns and all(r[0] == "nazo" for r in extra_rows), "high recall CSV mismatch")
+    for suffix, pins in HIGH_RELEASES.items():
+        if not (src/("high"+suffix)).exists():
+            continue
+        target = out/("high"+suffix)
+        target.mkdir()
+        added, newer = high_batch(src/("high"+suffix), target, pins)
+        engine = read(out/("retest"+suffix), "plan.json")["engines"]["nazo"]
+        require(newer["order"] == ["nazo"] and newer["servers"]["nazo"]["binary"] == engine["sha256"]
+                and all(newer[k] == plan[k] for k in (
+                    "protocol", "dataset", "count", "dim", "clients", "targets", "epochs", "grid",
+                    "rounds", "controls", "min_ns", "min_queries", "metric", "k", "partition",
+                    "query_count", "ties", "calibration"))
+                and all(newer["environment"][k] == plan["environment"][k] for k in (
+                    "cpu", "server", "client", "physical", "kernel", "filesystem")), "incompatible high recall release")
+        base["summary"]["nazo"+suffix] = added["summary"]["nazo"]
+        columns, *extra_rows = rows(target)
+        require(header == columns and all(r[0] == "nazo" for r in extra_rows), "high recall CSV mismatch")
+        original.extend(["nazo"+suffix, *r[1:]] for r in extra_rows)
     with (out/"high-recall.csv").open("w", newline="", encoding="utf8") as f:
         writer = csv.writer(f)
         writer.writerow(header)
         writer.writerows(["nazo022" if r[0] == "nazo" else r[0], *r[1:]] for r in original)
-        writer.writerows(["nazo023", *r[1:]] for r in extra_rows)
     return base
 
 
