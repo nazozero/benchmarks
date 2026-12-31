@@ -84,7 +84,7 @@ async function cases(){
  const stop=loading(matrix,'正在加载逐项结果','Loading cases');
  try{
    const [header,...rows]=matrix.hasAttribute('data-verified')
-     ? await data(new URL('correctness/matrix.json?v=2',root).href,JSON.parse)
+     ? await data(new URL('correctness/matrix.json?v=3',root).href,JSON.parse)
      : await data(new URL('cases.csv',root).href,csv=>csv.trim().split(/\r?\n/).map(line=>line.split(',')));
    if(!q.isConnected)return;
    if(header.length<2||!rows.length||rows.some(r=>r.length!==header.length))throw Error('CSV');
@@ -146,7 +146,7 @@ async function report(main,path,hash){
  const key=link.getAttribute('href').slice(1);
  let section;
  try{
-   section=await data(path+key+'.html?v=26',html=>content(html,'section[data-page="'+key+'"]'));
+   section=await data(path+key+'.html?v=27',html=>content(html,'section[data-page="'+key+'"]'));
    if(key==='trust'&&!section.querySelector('.receipt')){
      const groups=new Map();
      for(const card of section.querySelectorAll('article.seal')){
@@ -183,13 +183,13 @@ async function report(main,path,hash){
      section.querySelector('h2')?.after(...(first?[first]:[]),...groups.values());
    }
    if(section.matches('[data-page=vectors][data-benchmark]')&&!section.renderMetrics){
-     const chart=await import(new URL('resp/vectors.js?v=7',root).href);
+     const chart=await import(new URL('resp/vectors.js?v=8',root).href);
      if(!section.renderMetrics)chart.mount(section)
    }else if(section.hasAttribute('data-benchmark')&&!section.renderMetrics){
      const base=new URL('resp/measurements/',root);
      const [chart,rows]=await Promise.all([
-       import(new URL('chart.js?v=13',base).href),
-       data(new URL('summary.json?v=6',base).href,JSON.parse)
+       import(new URL('chart.js?v=14',base).href),
+       data(new URL('summary.json?v=7',base).href,JSON.parse)
      ]);
      if(!section.renderMetrics)chart.mount(section,rows)
    }

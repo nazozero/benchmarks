@@ -11,3 +11,9 @@ resp/ack023/** -text
 resp/vector023/** -text
 resp/high023/** -text
 resp/arxiv023.zip -text
+correctness/retest024/** -text
+resp/retest024/** -text
+resp/scaling024/** -text
+resp/vector024/** -text
+resp/high024/** -text
+resp/arxiv024.zip -text
